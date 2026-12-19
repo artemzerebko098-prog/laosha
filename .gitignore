@@ -1,6 +1,11 @@
 node_modules/
 data/*.sqlite
 data/*.sqlite-*
+data/*.db
+data/*.db-*
+*.db
+*.db-shm
+*.db-wal
 .DS_Store
 *.log
 .env

@@ -13,7 +13,13 @@ import { verifyInitData } from './telegram.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
-const DATA_PATH = process.env.DATA_PATH || path.join(ROOT, 'data', 'laosha.sqlite');
+function resolveDbPath() {
+  const raw = process.env.DB_PATH || process.env.DATA_PATH;
+  if (!raw) return path.join(ROOT, 'data', 'laosha.db');
+  return path.isAbsolute(raw) ? raw : path.resolve(ROOT, raw);
+}
+
+const DATA_PATH = resolveDbPath();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

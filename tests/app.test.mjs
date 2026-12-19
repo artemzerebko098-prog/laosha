@@ -161,6 +161,27 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, /laosha-praise\.jpg/);
     assert.match(html, /laosha\.theme/);
     assert.match(html, /id="tour"/);
+    assert.match(html, /rel="manifest"/);
+    assert.match(html, /apple-touch-icon\.png/);
+    assert.match(html, /apple-mobile-web-app-status-bar-style/);
+
+    for (const pathname of [
+      '/manifest.webmanifest',
+      '/icons/icon-192.png',
+      '/icons/icon-512.png',
+      '/icons/apple-touch-icon.png',
+      '/sw.js',
+    ]) {
+      const asset = await fetch(`http://127.0.0.1:${port}${pathname}`);
+      assert.equal(asset.status, 200, pathname);
+    }
+    const manifest = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
+    assert.match(manifest.headers.get('content-type') || '', /manifest\+json|json/);
+    const manifestBody = await manifest.json();
+    assert.equal(manifestBody.name, 'Лаоша — китайский язык');
+    assert.equal(manifestBody.short_name, 'Лаоша');
+    assert.equal(manifestBody.display, 'standalone');
+    assert.equal(manifestBody.start_url, '/');
 
     const vendor = await fetch(`http://127.0.0.1:${port}/vendor/hanzi-writer.js`);
     assert.equal(vendor.status, 200);

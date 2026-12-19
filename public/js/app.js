@@ -1456,8 +1456,18 @@ function setupTelegram() {
   }
 }
 
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      /* PWA install is optional; the app still works in the browser */
+    });
+  });
+}
+
 async function boot() {
   setupTelegram();
+  registerServiceWorker();
   primeVoices();
   bindPraise();
   view.innerHTML = '<p class="empty">Лаоша открывает колоду…</p>';

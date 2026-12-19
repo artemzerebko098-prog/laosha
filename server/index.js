@@ -32,6 +32,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.webp': 'image/webp',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.woff2': 'font/woff2',
 };
 
@@ -729,7 +730,9 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
       const file = safeFile(url.pathname);
       if (file && fs.existsSync(file) && fs.statSync(file).isFile()) {
         const ext = path.extname(file);
-        const cache = ext === '.html' ? 'no-cache' : 'public, max-age=3600';
+        const cache = ['.html', '.webmanifest'].includes(ext) || url.pathname === '/sw.js'
+          ? 'no-cache'
+          : 'public, max-age=3600';
         res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
         fs.createReadStream(file).pipe(res);
         return;

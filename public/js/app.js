@@ -1,7 +1,7 @@
 import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/shared/pinyin.js';
 import { previewLabels } from '/shared/srs.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
-import { bindPraise, praise } from './mascot.js';
+import { bindPraise, dismissPraise, praise } from './mascot.js';
 
 const tg = window.Telegram?.WebApp;
 const view = document.getElementById('view');
@@ -328,19 +328,21 @@ function renderBuilder() {
       <button class="primary" type="button" data-action="check-sentence">Проверить</button>
       <button class="ghost" type="button" data-action="next-sentence">Другая фраза</button>
     </div>
-    ${b.result ? `<p class="explain">${esc(b.result)}</p>` : ''}`;
+    ${b.result ? `<p class="explain ${b.ok ? 'ok' : 'bad'}">${esc(b.result)}</p>` : ''}`;
 }
 
 function filteredWords() {
-  const q = state.wordQuery.trim().toLowerCase();
-  const plain = plainPinyin(q);
+  const raw = state.wordQuery.trim();
+  const q = raw.toLowerCase();
+  const plain = plainPinyin(raw);
   return state.cards.filter((card) => {
     if (state.wordFilter === 'due' && !isDue(card)) return false;
     if (state.wordFilter === 'new' && card.repetitions !== 0) return false;
     if (!q) return true;
-    return card.hanzi.includes(state.wordQuery.trim())
-      || card.translation.toLowerCase().includes(q)
-      || plainPinyin(card.pinyin).includes(plain);
+    if (card.hanzi.includes(raw)) return true;
+    if (card.translation.toLowerCase().includes(q)) return true;
+    if (card.pinyin.toLowerCase().includes(q)) return true;
+    return Boolean(plain) && plainPinyin(card.pinyin).includes(plain);
   });
 }
 
@@ -744,6 +746,7 @@ async function play(text, rate, button) {
 function startReview() {
   const queue = dueCards().slice(0, 20);
   state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false };
+  dismissPraise();
   state.view = 'review';
   render();
   if (!queue.length) toast('Сейчас нет карточек к повторению');
@@ -806,6 +809,7 @@ function startQuiz() {
     return;
   }
   state.quiz = { questions, index: 0, picked: null, score: 0, streak: 0, misses: [], done: false, praised: false };
+  dismissPraise();
   state.view = 'quiz';
   render();
 }
@@ -844,6 +848,7 @@ function dealSentence(lessonId, previousId) {
 async function startBuilder(lessonId = 'open') {
   if (!state.sentences) state.sentences = await api('/api/sentences');
   state.builder = dealSentence(lessonId);
+  dismissPraise();
   state.view = 'builder';
   render();
 }
@@ -925,6 +930,7 @@ function checkSentence() {
   const b = state.builder;
   if (!b) return;
   if (b.pool.length) {
+    b.ok = false;
     b.result = 'Сначала соберите все плитки.';
     render();
     return;
@@ -963,11 +969,13 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.action === 'go-study') {
+    dismissPraise();
     state.view = 'study';
     render();
     return;
   }
   if (target.dataset.action === 'go-lessons') {
+    dismissPraise();
     state.view = 'lessons';
     render();
     return;
@@ -1002,6 +1010,7 @@ view.addEventListener('click', async (event) => {
     try {
       const data = await api(`/api/lessons/${target.dataset.lesson}`);
       state.lesson = data.lesson;
+      dismissPraise();
       state.view = 'lesson';
       render();
     } catch (error) {
@@ -1127,6 +1136,7 @@ view.addEventListener('click', async (event) => {
     saveToken(guest.token);
     await refreshAll();
     toast('Вы вышли. На этом устройстве снова гостевой режим.');
+    dismissPraise();
     state.view = 'profile';
     render();
   }
@@ -1136,6 +1146,7 @@ document.querySelector('.tabbar').addEventListener('click', (event) => {
   const button = event.target.closest('[data-nav]');
   if (!button) return;
   closeSheet();
+  dismissPraise();
   state.view = button.getAttribute('data-nav');
   render();
 });

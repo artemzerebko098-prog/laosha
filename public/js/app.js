@@ -2,6 +2,15 @@ import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/sh
 import { previewLabels } from '/shared/srs.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, praise } from './mascot.js';
+import { CONTACTS } from './config.js';
+import { applyTheme, readTheme, toggleTheme } from './theme.js';
+import { closeTour, resetTourFlag, shouldShowTour, startTour } from './tour.js';
+import {
+  mountHandwriting, practiceItems, renderHandwriting, unmountHandwriting,
+} from './handwriting.js';
+import {
+  createGameSession, mountGame, refreshGameHud, renderGame, startGameRound, unmountGame,
+} from './game.js';
 
 const tg = window.Telegram?.WebApp;
 const view = document.getElementById('view');
@@ -24,6 +33,9 @@ const state = {
   wordFilter: 'all',
   wordQuery: '',
   verification: 'off',
+  write: null,
+  game: null,
+  theme: readTheme(),
 };
 
 const SUB = {
@@ -31,11 +43,37 @@ const SUB = {
   review: 'карточки',
   quiz: 'быстрый квиз',
   builder: 'сборка предложений',
+  write: 'прописи',
+  game: 'ловит иероглифы',
   words: 'ваша колода',
   lessons: 'короткие шаги',
   lesson: 'урок',
   profile: 'синхронизация',
+  faq: 'вопросы и контакты',
 };
+
+const FAQ = [
+  {
+    q: 'Как работает интервальное повторение?',
+    a: 'После карточки вы ставите оценку. «Снова» вернёт слово примерно через 10 минут. «Хорошо» и «Легко» отодвигают повтор на дни и недели. Чем спокойнее вспоминается слово, тем реже оно появляется.',
+  },
+  {
+    q: 'Как перевернуть карточку и спрятать пиньинь?',
+    a: 'Нажмите на карточку, чтобы увидеть перевод. Переключатель «Иероглиф + пиньинь» или «Только иероглиф» меняет лицевую сторону. Выбор запоминается.',
+  },
+  {
+    q: 'Почему нет звука или голос странный?',
+    a: 'Лаоша читает слова голосом браузера. Включите звук, снимите беззвучный режим и при необходимости поставьте китайский голос: на iPhone это Ting-Ting или Meijia. Кнопка 0.65× читает медленнее.',
+  },
+  {
+    q: 'Можно ли добавить слово без тонов?',
+    a: 'Да. В «Мои слова» нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
+  },
+  {
+    q: 'Как синхронизировать колоду?',
+    a: 'Гостевой прогресс живёт, пока вы не очистите данные браузера. Чтобы открыть ту же колоду на другом устройстве, создайте вход по почте в профиле. В Telegram вход происходит сам.',
+  },
+];
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -176,6 +214,14 @@ function renderStudy() {
       <button class="mode" type="button" data-action="start-builder">
         <strong>Сборка предложений</strong>
         <span>Соберите китайскую фразу из плиток в правильном порядке.</span>
+      </button>
+      <button class="mode" type="button" data-action="start-write">
+        <strong>Прописи</strong>
+        <span>Пишите иероглиф пальцем по сетке и настоящему порядку черт.</span>
+      </button>
+      <button class="mode" type="button" data-action="start-game">
+        <strong>Лаоша ловит иероглифы</strong>
+        <span>Короткая игра: журавль ловит знак, который подходит к подсказке.</span>
       </button>
     </div>`;
 }
@@ -458,10 +504,37 @@ function renderLesson() {
     <p class="empty" id="import-note"></p>`;
 }
 
+function renderFaq() {
+  const mail = CONTACTS.email;
+  const telegram = CONTACTS.telegram.replace(/^@/, '');
+  return `
+    <button class="back-link" type="button" data-action="go-profile">← К профилю</button>
+    <p class="eyebrow">справка</p>
+    <h2>Частые вопросы</h2>
+    <p class="lede">Коротко о карточках, звуке и синхронизации. Если ответа нет, напишите Лаоше.</p>
+    <div class="faq-list">
+      ${FAQ.map((item) => `
+        <details class="faq-item">
+          <summary>${esc(item.q)}</summary>
+          <p>${esc(item.a)}</p>
+        </details>`).join('')}
+    </div>
+    <div class="contact-card">
+      <p class="eyebrow">контакты и обратная связь</p>
+      <h3>Напишите нам</h3>
+      <p class="lede">Почта и Telegram задаются в одном месте в настройках приложения. Сейчас это учебные адреса-заглушки.</p>
+      <div class="stack" style="margin-top:12px">
+        <a class="primary" href="mailto:${esc(mail)}" style="display:grid;place-items:center;text-decoration:none">Написать на ${esc(mail)}</a>
+        <a class="ghost" href="${esc(CONTACTS.telegramUrl)}" target="_blank" rel="noopener noreferrer" style="display:grid;place-items:center;text-decoration:none">Telegram @${esc(telegram)}</a>
+      </div>
+    </div>`;
+}
+
 function renderProfile() {
   const user = state.user || {};
   const stats = state.stats || {};
   const inTelegram = Boolean(tg?.initData);
+  const theme = readTheme();
   return `
     <section class="greet">
       <img class="greet-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
@@ -471,6 +544,20 @@ function renderProfile() {
         <p class="lede">Колода, заметки и повторения хранятся на сервере и открываются с другого устройства.</p>
       </div>
     </section>
+    <div class="settings-card">
+      <h3>Настройки</h3>
+      <button class="theme-btn" type="button" data-action="toggle-theme" aria-pressed="${theme === 'light' ? 'true' : 'false'}">
+        <span>
+          <strong>${theme === 'light' ? 'Светлая тема' : 'Ночная тема'}</strong>
+          <span>Нажмите, чтобы включить ${theme === 'light' ? 'ночную' : 'светлую'}</span>
+        </span>
+        <i class="theme-knob" aria-hidden="true"><i></i></i>
+      </button>
+      <div class="stack" style="margin-top:10px">
+        <button class="ghost" type="button" data-action="replay-tour">Пройти обучение снова</button>
+        <button class="ghost" type="button" data-action="open-faq">Частые вопросы и контакты</button>
+      </div>
+    </div>
     <div class="stats">
       <div class="stat"><b>${stats.cards || 0}</b><span>слов в колоде</span></div>
       <div class="stat"><b>${stats.due || 0}</b><span>к повторению</span></div>
@@ -494,13 +581,23 @@ function renderProfile() {
     <p class="empty">Уроков пройдено: ${stats.lessonsCompleted || 0} из ${stats.lessonsTotal || 8}. Повторений сегодня: ${stats.reviewsToday || 0}.</p>`;
 }
 
+function leavePractice() {
+  unmountHandwriting();
+  unmountGame();
+  view.classList.remove('game-lock');
+}
+
 function render() {
+  if (state.view !== 'write') unmountHandwriting();
+  if (state.view !== 'game') unmountGame();
+  view.classList.toggle('game-lock', state.view === 'game' && Boolean(state.game?.playing));
   document.getElementById('brand-sub').textContent = SUB[state.view] || SUB.study;
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const nav = button.getAttribute('data-nav');
     const active = nav === state.view
-      || (nav === 'study' && ['review', 'quiz', 'builder'].includes(state.view))
-      || (nav === 'lessons' && state.view === 'lesson');
+      || (nav === 'study' && ['review', 'quiz', 'builder', 'write', 'game'].includes(state.view))
+      || (nav === 'lessons' && state.view === 'lesson')
+      || (nav === 'profile' && state.view === 'faq');
     button.classList.toggle('on', active);
   });
   const map = {
@@ -508,15 +605,120 @@ function render() {
     review: renderReview,
     quiz: renderQuiz,
     builder: renderBuilder,
+    write: () => renderHandwriting(state.write, { esc, pyHtml }),
+    game: () => renderGame(state.game, { esc, pyHtml }),
     words: renderWords,
     lessons: renderLessons,
     lesson: renderLesson,
     profile: renderProfile,
+    faq: renderFaq,
   };
   view.innerHTML = (map[state.view] || renderStudy)();
   updateBadge();
   if (state.view === 'words') bindWords();
   if (state.view === 'profile') bindProfile();
+  if (state.view === 'write' && state.write && !state.write.done) bindHandwriting();
+  if (state.view === 'game') bindGame();
+}
+
+function currentWriteCharDone() {
+  const session = state.write;
+  if (!session) return;
+  const item = session.items[session.index];
+  if (session.charIndex + 1 < item.chars.length) {
+    session.charIndex += 1;
+    render();
+    return;
+  }
+  praise('write');
+  if (session.index + 1 >= session.items.length) {
+    session.done = true;
+    render();
+    return;
+  }
+  session.index += 1;
+  session.charIndex = 0;
+  render();
+}
+
+function skipWriteItem() {
+  const session = state.write;
+  if (!session || session.done) return;
+  if (session.index + 1 >= session.items.length) {
+    session.done = true;
+  } else {
+    session.index += 1;
+    session.charIndex = 0;
+  }
+  render();
+}
+
+function skipWriteChar() {
+  const session = state.write;
+  if (!session || session.done) return;
+  const item = session.items[session.index];
+  if (session.charIndex + 1 < item.chars.length) {
+    session.charIndex += 1;
+    render();
+    return;
+  }
+  skipWriteItem();
+}
+
+function bindHandwriting() {
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'write' || !state.write || state.write.done) return;
+    mountHandwriting(state.write, {
+      haptic,
+      onMissing: () => {
+        window.setTimeout(() => {
+          if (state.view === 'write') skipWriteChar();
+        }, 1100);
+      },
+      onCharComplete: currentWriteCharDone,
+    });
+  });
+}
+
+function bindGame() {
+  if (!state.game) return;
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'game' || !state.game) return;
+    mountGame(state.game, {
+      haptic,
+      praise,
+      onHud: () => {
+        if (!refreshGameHud(state.game, { esc, pyHtml })) render();
+      },
+      onOver: () => render(),
+    });
+    if (state.game.pendingStart) {
+      state.game.pendingStart = false;
+      startGameRound(state.game);
+    }
+  });
+}
+
+function startWrite() {
+  const items = practiceItems(state.cards, state.dictionary).slice(0, 16);
+  state.write = {
+    items,
+    index: 0,
+    charIndex: 0,
+    level: state.write?.level || 'easy',
+    done: false,
+    missing: '',
+  };
+  dismissPraise();
+  state.view = 'write';
+  render();
+}
+
+function startGame() {
+  state.game = createGameSession(state.cards, state.dictionary, state.game?.promptMode || 'both');
+  dismissPraise();
+  state.view = 'game';
+  render();
 }
 
 function bindWords() {
@@ -970,7 +1172,14 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'go-study') {
     dismissPraise();
+    leavePractice();
     state.view = 'study';
+    render();
+    return;
+  }
+  if (target.dataset.action === 'go-profile') {
+    dismissPraise();
+    state.view = 'profile';
     render();
     return;
   }
@@ -990,6 +1199,50 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'start-builder') {
     try { await startBuilder('open'); } catch (error) { toast(error.message); }
+    return;
+  }
+  if (target.dataset.action === 'start-write') {
+    startWrite();
+    return;
+  }
+  if (target.dataset.action === 'start-game') {
+    startGame();
+    return;
+  }
+  if (target.dataset.writeLevel && state.write) {
+    state.write.level = target.dataset.writeLevel;
+    render();
+    return;
+  }
+  if (target.dataset.action === 'write-skip') {
+    skipWriteItem();
+    return;
+  }
+  if (target.dataset.gameMode && state.game) {
+    state.game.promptMode = target.dataset.gameMode;
+    render();
+    return;
+  }
+  if (target.dataset.action === 'game-start' && state.game) {
+    state.game.playing = true;
+    state.game.over = false;
+    state.game.pendingStart = true;
+    render();
+    return;
+  }
+  if (target.dataset.action === 'toggle-theme') {
+    state.theme = toggleTheme(tg);
+    render();
+    return;
+  }
+  if (target.dataset.action === 'replay-tour') {
+    resetTourFlag();
+    startTour({ force: true });
+    return;
+  }
+  if (target.dataset.action === 'open-faq') {
+    state.view = 'faq';
+    render();
     return;
   }
   if (target.dataset.action === 'add-word') {
@@ -1025,6 +1278,11 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.speakText) {
     play(target.dataset.speakText, 1, target);
+    return;
+  }
+  if (target.dataset.action === 'speak-write' && state.write) {
+    const item = state.write.items[state.write.index];
+    if (item) play(item.hanzi, 1, target);
     return;
   }
   if (target.dataset.open === 'examples') {
@@ -1146,14 +1404,20 @@ document.querySelector('.tabbar').addEventListener('click', (event) => {
   const button = event.target.closest('[data-nav]');
   if (!button) return;
   closeSheet();
+  closeTour();
   dismissPraise();
+  leavePractice();
   state.view = button.getAttribute('data-nav');
   render();
 });
 
 document.addEventListener('keydown', (event) => {
   if (event.target.matches('input, textarea')) return;
-  if (event.key === 'Escape') closeSheet();
+  if (event.key === 'Escape') {
+    closeSheet();
+    closeTour();
+  }
+  if (state.view === 'game') return;
   if (state.view !== 'review' || !state.review) return;
   if (event.code === 'Space') {
     event.preventDefault();
@@ -1175,12 +1439,11 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function setupTelegram() {
+  applyTheme(readTheme(), tg);
   if (!tg) return;
   try {
     tg.ready();
     tg.expand?.();
-    tg.setHeaderColor?.('#0d0d0f');
-    tg.setBackgroundColor?.('#0d0d0f');
     tg.disableVerticalSwipes?.();
     const apply = () => {
       const height = tg.viewportStableHeight || tg.viewportHeight;
@@ -1217,6 +1480,7 @@ async function boot() {
     }
     await refreshAll();
     render();
+    if (shouldShowTour()) startTour();
   } catch (error) {
     view.innerHTML = `<p class="empty">Не удалось открыть Лаошу. ${esc(error.message)}</p>`;
   }

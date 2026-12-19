@@ -35,6 +35,25 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
+const HANZI_CHAR = /^\p{Script=Han}$/u;
+const hanziCache = new Map();
+
+async function loadHanziData(char) {
+  if (hanziCache.has(char)) return hanziCache.get(char);
+  const url = `https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/${encodeURIComponent(char)}.json`;
+  const response = await fetch(url);
+  if (response.status === 404) {
+    hanziCache.set(char, null);
+    return null;
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error('Не удалось загрузить порядок черт'), { status: 502 });
+  }
+  const data = await response.json();
+  hanziCache.set(char, data);
+  return data;
+}
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -347,6 +366,19 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
 
     if (method === 'GET' && pathname === '/api/health') {
       return send(res, 200, { ok: true, name: 'Лаоша', words: dictionary.length, lessons: lessons.length });
+    }
+
+    const hanziMatch = pathname.match(/^\/api\/hanzi\/(.+)$/);
+    if (method === 'GET' && hanziMatch) {
+      const char = decodeURIComponent(hanziMatch[1]);
+      if (!HANZI_CHAR.test(char)) return send(res, 400, { error: 'Нужен один китайский иероглиф' });
+      try {
+        const data = await loadHanziData(char);
+        if (!data) return send(res, 404, { error: 'Для этого знака нет данных о чертах' });
+        return send(res, 200, data);
+      } catch (error) {
+        return send(res, error.status || 502, { error: error.message || 'Не удалось загрузить порядок черт' });
+      }
     }
 
     if (method === 'GET' && pathname === '/api/dictionary') {
@@ -682,6 +714,14 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
         }
         const ext = path.extname(file);
         res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+        fs.createReadStream(file).pipe(res);
+        return;
+      }
+
+      if (url.pathname === '/vendor/hanzi-writer.js') {
+        const file = path.join(ROOT, 'node_modules', 'hanzi-writer', 'dist', 'index.esm.js');
+        if (!fs.existsSync(file)) return send(res, 404, 'Не найдено');
+        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
         fs.createReadStream(file).pipe(res);
         return;
       }

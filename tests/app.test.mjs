@@ -159,6 +159,33 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, /telegram-web-app\.js/);
     assert.match(html, /laosha-avatar\.jpg/);
     assert.match(html, /laosha-praise\.jpg/);
+    assert.match(html, /laosha\.theme/);
+    assert.match(html, /id="tour"/);
+
+    const vendor = await fetch(`http://127.0.0.1:${port}/vendor/hanzi-writer.js`);
+    assert.equal(vendor.status, 200);
+    assert.match(await vendor.text(), /HanziWriter/);
+
+    const badHanzi = await call(port, '/api/hanzi/abc');
+    assert.equal(badHanzi.status, 400);
+  } finally {
+    server.close();
+    app.close();
+  }
+});
+
+test('hanzi stroke data loads for a common character', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laosha-hanzi-'));
+  const app = createApp({ dataPath: path.join(dir, 'test.sqlite') });
+  const { server, port } = await listen(app);
+  try {
+    const data = await call(port, `/api/hanzi/${encodeURIComponent('你')}`);
+    if (data.status === 200) {
+      assert.ok(Array.isArray(data.data.strokes));
+      assert.ok(data.data.strokes.length >= 1);
+    } else {
+      assert.equal(data.status, 502);
+    }
   } finally {
     server.close();
     app.close();

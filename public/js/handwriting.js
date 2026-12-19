@@ -1,0 +1,238 @@
+import HanziWriter from '/vendor/hanzi-writer.js';
+
+const HAN = /\p{Script=Han}/u;
+
+let writer = null;
+let hintTimer = 0;
+let strokeIndex = 0;
+let missCount = 0;
+let loadToken = 0;
+
+export function hanChars(text) {
+  return [...String(text || '')].filter((ch) => HAN.test(ch));
+}
+
+export function practiceItems(cards, dictionary) {
+  const source = cards.length ? cards : dictionary.filter((word) => word.hsk === 1);
+  const items = [];
+  const seen = new Set();
+  for (const entry of source) {
+    const hanzi = entry.hanzi;
+    const chars = hanChars(hanzi);
+    if (!chars.length) continue;
+    const key = hanzi;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      hanzi,
+      pinyin: entry.pinyin,
+      translation: entry.translation || entry.ru,
+      chars,
+    });
+  }
+  if (items.length) return items;
+  return dictionary.filter((word) => word.hsk === 1).slice(0, 24).map((word) => ({
+    hanzi: word.hanzi,
+    pinyin: word.pinyin,
+    translation: word.ru,
+    chars: hanChars(word.hanzi),
+  }));
+}
+
+function colors() {
+  const light = document.documentElement.getAttribute('data-theme') === 'light';
+  return {
+    strokeColor: light ? '#2a241e' : '#f3efe7',
+    outlineColor: light ? 'rgba(42,36,30,0.18)' : 'rgba(243,239,231,0.22)',
+    drawingColor: light ? '#c24b3c' : '#d4b483',
+    highlightColor: light ? '#8d6a38' : '#d4b483',
+  };
+}
+
+function levelOptions(level) {
+  if (level === 'memory') {
+    return { showOutline: false, showHintAfterMisses: false };
+  }
+  if (level === 'medium') {
+    return { showOutline: true, showHintAfterMisses: false };
+  }
+  return { showOutline: true, showHintAfterMisses: 1 };
+}
+
+async function loadCharData(char) {
+  const res = await fetch(`/api/hanzi/${encodeURIComponent(char)}`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Нет данных о чертах');
+  }
+  return res.json();
+}
+
+function clearHint() {
+  window.clearTimeout(hintTimer);
+  hintTimer = 0;
+}
+
+function showNextHint(level) {
+  if (!writer || level !== 'easy') return;
+  clearHint();
+  try {
+    writer.highlightStroke(strokeIndex);
+  } catch {
+    /* writer may already be gone */
+  }
+}
+
+export function unmountHandwriting() {
+  clearHint();
+  loadToken += 1;
+  writer = null;
+  const target = document.getElementById('hanzi-target');
+  if (target) target.innerHTML = '';
+}
+
+export async function mountHandwriting(session, hooks) {
+  unmountHandwriting();
+  const token = loadToken;
+  const item = session.items[session.index];
+  const target = document.getElementById('hanzi-target');
+  const status = document.getElementById('write-status');
+  if (!item || !target) return;
+
+  const char = item.chars[session.charIndex];
+  strokeIndex = 0;
+  missCount = 0;
+  if (status) status.textContent = 'Загружаю порядок черт…';
+
+  let data;
+  try {
+    data = await loadCharData(char);
+  } catch (error) {
+    if (token !== loadToken) return;
+    session.missing = error.message || 'Для этого знака нет данных о чертах';
+    if (status) status.textContent = session.missing;
+    hooks.onMissing?.(char);
+    return;
+  }
+  if (token !== loadToken) return;
+  session.missing = '';
+
+  const size = Math.round(target.getBoundingClientRect().width) || 260;
+  const palette = colors();
+  const level = session.level;
+  const opts = levelOptions(level);
+
+  writer = HanziWriter.create(target, char, {
+    width: size,
+    height: size,
+    padding: 18,
+    showCharacter: false,
+    showOutline: opts.showOutline,
+    strokeColor: palette.strokeColor,
+    outlineColor: palette.outlineColor,
+    drawingColor: palette.drawingColor,
+    highlightColor: palette.highlightColor,
+    drawingWidth: 18,
+    charDataLoader: () => data,
+    onLoadCharDataError: () => {
+      session.missing = 'Не удалось показать этот иероглиф';
+      if (status) status.textContent = session.missing;
+    },
+  });
+
+  const startQuiz = () => {
+    if (!writer || token !== loadToken) return;
+    writer.quiz({
+      showHintAfterMisses: opts.showHintAfterMisses,
+      highlightOnComplete: true,
+      onMistake: () => {
+        missCount += 1;
+        hooks.haptic?.('warning');
+        if (status) {
+          status.textContent = missCount >= 2
+            ? 'Черта пока другая. Можно повторить спокойно.'
+            : 'Порядок черт важен. Попробуйте ещё раз.';
+        }
+        if (level === 'medium' && missCount >= 2 && writer) {
+          writer.showOutline();
+          writer.highlightStroke(strokeIndex);
+        }
+      },
+      onCorrectStroke: (strokeData) => {
+        strokeIndex = (strokeData?.strokeNum ?? strokeIndex) + 1;
+        missCount = 0;
+        hooks.haptic?.('light');
+        if (status) status.textContent = 'Верно. Следующая черта.';
+        showNextHint(level);
+      },
+      onComplete: () => {
+        hooks.haptic?.('success');
+        hooks.onCharComplete?.();
+      },
+    });
+    if (status) {
+      status.textContent = level === 'memory'
+        ? 'Сетка пустая: напишите знак по памяти.'
+        : level === 'medium'
+          ? 'Есть бледный контур. Подсказка появится после пары ошибок.'
+          : 'Бледный контур и подсказка следующей черты.';
+    }
+    showNextHint(level);
+  };
+
+  writer.hideCharacter({ duration: 0 });
+  if (!opts.showOutline) writer.hideOutline({ duration: 0 });
+  startQuiz();
+}
+
+export function renderHandwriting(session, { esc, pyHtml }) {
+  if (!session) return '<p class="empty">Готовлю прописи…</p>';
+  if (!session.items.length) {
+    return `
+      <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+      <p class="empty">Пока нет иероглифов для прописей. Добавьте слова в колоду.</p>`;
+  }
+  if (session.done) {
+    return `
+      <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+      <div class="summary">
+        <p class="eyebrow">прописи</p>
+        <h2>Знаки написаны</h2>
+        <p class="lede">Лаоша доволен спокойным темпом. Можно пройти ещё круг или вернуться к карточкам.</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        <button class="primary" type="button" data-action="start-write">Ещё прописи</button>
+        <button class="ghost" type="button" data-action="go-study">К учёбе</button>
+      </div>`;
+  }
+
+  const item = session.items[session.index];
+  const char = item.chars[session.charIndex];
+  const levels = [
+    ['easy', 'Легко'],
+    ['medium', 'Средне'],
+    ['memory', 'По памяти'],
+  ];
+  return `
+    <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+    <p class="eyebrow">прописи · ${session.index + 1} из ${session.items.length}</p>
+    <div class="segment three" role="group" aria-label="Сложность прописей">
+      ${levels.map(([id, label]) => `<button type="button" data-write-level="${id}" class="${session.level === id ? 'on' : ''}">${label}</button>`).join('')}
+    </div>
+    <div class="write-meta">
+      <div class="write-hanzi">${esc(item.hanzi)}</div>
+      <div class="pinyin">${pyHtml(item.pinyin)}</div>
+      <p class="lede">${esc(item.translation)}</p>
+      <p class="meta">Сейчас пишем: ${esc(char)}${item.chars.length > 1 ? ` · знак ${session.charIndex + 1} из ${item.chars.length}` : ''}</p>
+    </div>
+    <div class="tianzige" id="tianzige">
+      <div id="hanzi-target"></div>
+    </div>
+    <p class="write-status" id="write-status"></p>
+    <div class="row" style="justify-content:center;margin-bottom:12px">
+      <button class="icon-btn" type="button" data-speak-text="${esc(item.hanzi)}" aria-label="Прослушать">
+        <svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg>
+      </button>
+      <button class="chip" type="button" data-action="write-skip">Другой знак</button>
+    </div>`;
+}

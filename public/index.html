@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,6 +8,20 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Лаоша">
   <title>Лаоша</title>
+  <script>
+    (function () {
+      try {
+        var theme = localStorage.getItem('laosha.theme');
+        if (theme !== 'light' && theme !== 'dark') theme = 'dark';
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.colorScheme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', theme === 'light' ? '#f3eee4' : '#0d0d0f');
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
   <link rel="icon" href="/images/laosha-avatar.jpg">
   <link rel="apple-touch-icon" href="/images/laosha-avatar.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -53,6 +67,7 @@
         </button>
       </nav>
       <div id="sheet" class="sheet-root" hidden></div>
+      <div id="tour" class="tour-root" hidden></div>
       <button id="peek" class="peek" type="button" aria-label="Закрыть похвалу Лаоши">
         <span class="peek-bubble" id="peek-text"></span>
         <img class="peek-figure" src="/images/laosha-praise.jpg" alt="">

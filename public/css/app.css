@@ -619,6 +619,79 @@ th { color: var(--faint); font-weight: 600; font-size: 12px; }
 .handle { width: 42px; height: 4px; border-radius: 99px; background: var(--line-strong); margin: 4px auto 12px; }
 .sheet h3 { margin-bottom: 12px; }
 
+.share-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.share-sheet-head h3 {
+  margin: 0;
+  flex: 1;
+  line-height: 1.3;
+}
+.share-sheet-close {
+  flex: none;
+  color: var(--muted);
+  background: var(--card);
+}
+.share-sheet-close:hover,
+.share-sheet-close:focus-visible {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.share-sheet-preview {
+  margin: 0 0 14px;
+  color: var(--prose);
+}
+.share-url-label {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.share-url {
+  width: 100%;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  outline: none;
+  margin-bottom: 10px;
+  color: var(--text);
+}
+.share-url:focus {
+  border-color: rgba(212, 180, 131, 0.55);
+}
+.share-sheet-copy {
+  margin-bottom: 12px;
+}
+.share-messengers {
+  display: grid;
+  gap: 8px;
+}
+.share-messenger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.share-messenger:hover,
+.share-messenger:focus-visible {
+  border-color: var(--line-strong);
+  background: var(--card-2);
+}
+
 .peek {
   position: absolute;
   z-index: 30;

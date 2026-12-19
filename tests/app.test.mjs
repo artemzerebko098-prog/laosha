@@ -286,13 +286,26 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     const shareBody = await shareJs.text();
     assert.match(shareBody, /export async function shareApp/);
     assert.match(shareBody, /navigator\.share/);
+    assert.match(shareBody, /navigator\.canShare/);
     assert.match(shareBody, /t\.me\/share\/url/);
+    assert.match(shareBody, /wa\.me\/\?text=/);
+    assert.match(shareBody, /vk\.com\/share\.php/);
+    assert.match(shareBody, /openShareSheet/);
+    assert.match(shareBody, /inFlight/);
+    assert.match(shareBody, /Поделиться «Лаошей»/);
     assert.match(shareBody, /Ссылка скопирована — можно отправить другу!/);
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v3/);
+    assert.match(swBody, /laosha-shell-v4/);
     assert.match(swBody, /\/js\/share\.js/);
+
+    const css = await fetch(`http://127.0.0.1:${port}/css/app.css`);
+    assert.equal(css.status, 200);
+    const cssBody = await css.text();
+    assert.match(cssBody, /\.share-sheet/);
+    assert.match(cssBody, /\.share-url/);
+    assert.match(cssBody, /\.share-messenger/);
 
     const badHanzi = await call(port, '/api/hanzi/abc');
     assert.equal(badHanzi.status, 400);

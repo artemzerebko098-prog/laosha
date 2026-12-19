@@ -159,6 +159,54 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, /telegram-web-app\.js/);
     assert.match(html, /laosha-avatar\.jpg/);
     assert.match(html, /laosha-praise\.jpg/);
+    assert.match(html, /laosha\.theme/);
+    assert.match(html, /id="tour"/);
+    assert.match(html, /rel="manifest"/);
+    assert.match(html, /apple-touch-icon\.png/);
+    assert.match(html, /apple-mobile-web-app-status-bar-style/);
+
+    for (const pathname of [
+      '/manifest.webmanifest',
+      '/icons/icon-192.png',
+      '/icons/icon-512.png',
+      '/icons/apple-touch-icon.png',
+      '/sw.js',
+    ]) {
+      const asset = await fetch(`http://127.0.0.1:${port}${pathname}`);
+      assert.equal(asset.status, 200, pathname);
+    }
+    const manifest = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
+    assert.match(manifest.headers.get('content-type') || '', /manifest\+json|json/);
+    const manifestBody = await manifest.json();
+    assert.equal(manifestBody.name, 'Лаоша — китайский язык');
+    assert.equal(manifestBody.short_name, 'Лаоша');
+    assert.equal(manifestBody.display, 'standalone');
+    assert.equal(manifestBody.start_url, '/');
+
+    const vendor = await fetch(`http://127.0.0.1:${port}/vendor/hanzi-writer.js`);
+    assert.equal(vendor.status, 200);
+    assert.match(await vendor.text(), /HanziWriter/);
+
+    const badHanzi = await call(port, '/api/hanzi/abc');
+    assert.equal(badHanzi.status, 400);
+  } finally {
+    server.close();
+    app.close();
+  }
+});
+
+test('hanzi stroke data loads for a common character', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laosha-hanzi-'));
+  const app = createApp({ dataPath: path.join(dir, 'test.sqlite') });
+  const { server, port } = await listen(app);
+  try {
+    const data = await call(port, `/api/hanzi/${encodeURIComponent('你')}`);
+    if (data.status === 200) {
+      assert.ok(Array.isArray(data.data.strokes));
+      assert.ok(data.data.strokes.length >= 1);
+    } else {
+      assert.equal(data.status, 502);
+    }
   } finally {
     server.close();
     app.close();

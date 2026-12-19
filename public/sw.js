@@ -1,0 +1,87 @@
+const CACHE = 'laosha-shell-v1';
+const SHELL = [
+  '/',
+  '/index.html',
+  '/css/app.css',
+  '/js/app.js',
+  '/js/audio.js',
+  '/js/mascot.js',
+  '/js/config.js',
+  '/js/theme.js',
+  '/js/tour.js',
+  '/js/handwriting.js',
+  '/js/game.js',
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/apple-touch-icon.png',
+  '/images/laosha-avatar.jpg',
+  '/images/laosha-praise.jpg',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) => Promise.all(
+      keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)),
+    )).then(() => self.clients.claim()),
+  );
+});
+
+function isApi(url) {
+  return url.pathname.startsWith('/api/');
+}
+
+function isHtml(request, url) {
+  return request.mode === 'navigate'
+    || url.pathname === '/'
+    || url.pathname.endsWith('.html');
+}
+
+async function networkOnly(request) {
+  return fetch(request);
+}
+
+async function networkFirst(request) {
+  const cache = await caches.open(CACHE);
+  try {
+    const fresh = await fetch(request);
+    if (fresh && fresh.ok && request.method === 'GET') {
+      cache.put(request, fresh.clone()).catch(() => {});
+    }
+    return fresh;
+  } catch (error) {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    if (request.mode === 'navigate') {
+      const fallback = await cache.match('/') || await cache.match('/index.html');
+      if (fallback) return fallback;
+    }
+    throw error;
+  }
+}
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (isApi(url)) {
+    event.respondWith(networkOnly(request));
+    return;
+  }
+
+  if (isHtml(request, url) || url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') {
+    event.respondWith(networkFirst(request));
+    return;
+  }
+
+  event.respondWith(networkFirst(request));
+});

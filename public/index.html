@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0d0f">
+  <meta name="description" content="Лаоша — спокойное приложение, чтобы учить китайские иероглифы, слова и грамматику.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Лаоша">
+  <title>Лаоша</title>
+  <link rel="icon" href="/images/laosha-avatar.jpg">
+  <link rel="apple-touch-icon" href="/images/laosha-avatar.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="stage">
+    <aside class="desk">
+      <img class="desk-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша, журавль с чашкой чая">
+      <p class="desk-kicker">китайский без спешки</p>
+      <h1>Лаоша</h1>
+      <p>Иероглифы, тоны и короткие уроки. Колода, заметки и повторения синхронизируются между телефоном и компьютером.</p>
+    </aside>
+    <div class="app" id="app">
+      <header class="app-header">
+        <img class="avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+        <div>
+          <p class="brand">Лаоша</p>
+          <p class="brand-sub" id="brand-sub">иероглифы без спешки</p>
+        </div>
+      </header>
+      <main id="view" class="view"></main>
+      <nav class="tabbar" aria-label="Разделы">
+        <button type="button" data-nav="study" class="on">
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5.5h9.5A3.5 3.5 0 0 1 18 9v9.5H8.5A3.5 3.5 0 0 0 5 22V5.5Z"/><path d="M5 5.5A3.5 3.5 0 0 1 8.5 2H18v7"/></svg></span>
+          <span>Учить</span>
+          <i class="badge" id="due-badge" hidden></i>
+        </button>
+        <button type="button" data-nav="words">
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4.5h10v15H7z"/><path d="M4.5 7h2.5v12.5H4.5zM17 7h2.5v12.5H17z"/></svg></span>
+          <span>Мои слова</span>
+        </button>
+        <button type="button" data-nav="lessons">
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6.5h16"/><path d="M4 12h16"/><path d="M4 17.5h10"/></svg></span>
+          <span>Уроки</span>
+        </button>
+        <button type="button" data-nav="profile">
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 19.2c1.4-2.6 3.6-3.9 6.5-3.9s5.1 1.3 6.5 3.9"/></svg></span>
+          <span>Профиль</span>
+        </button>
+      </nav>
+      <div id="sheet" class="sheet-root" hidden></div>
+      <button id="peek" class="peek" type="button" aria-label="Закрыть похвалу Лаоши">
+        <span class="peek-bubble" id="peek-text"></span>
+        <img class="peek-figure" src="/images/laosha-praise.jpg" alt="">
+      </button>
+      <div id="toasts" class="toasts" aria-live="polite"></div>
+    </div>
+  </div>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

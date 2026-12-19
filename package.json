@@ -1,0 +1,13 @@
+{
+  "name": "laosha",
+  "private": true,
+  "type": "module",
+  "description": "Лаоша — спокойное приложение для изучения китайских иероглифов",
+  "scripts": {
+    "start": "node --experimental-sqlite --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --experimental-sqlite --disable-warning=ExperimentalWarning --test tests/app.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

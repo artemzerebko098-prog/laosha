@@ -8,9 +8,17 @@ import { closeTour, resetTourFlag, shouldShowTour, startTour } from './tour.js';
 import {
   mountHandwriting, practiceItems, renderHandwriting, unmountHandwriting,
 } from './handwriting.js';
+import { renderGamesLobby } from './arcade.js';
 import {
-  createGameSession, mountGame, refreshGameHud, renderGame, startGameRound, unmountGame,
-} from './game.js';
+  createCatcherSession, mountCatcher, refreshCatcherHud, renderCatcher, startCatcherRound, unmountCatcher,
+} from './catcher.js';
+import {
+  createLanternSession, mountLanterns, refreshLanternHud, renderLanterns, startLanternRound, unmountLanterns,
+} from './lanterns.js';
+import {
+  createMahjongSession, mountMahjong, refreshMahjongHud, renderMahjong, startMahjongRound, unmountMahjong,
+} from './mahjong.js';
+import { isMuted, toggleMuted, unlockAudio } from './sfx.js';
 
 const tg = window.Telegram?.WebApp;
 const view = document.getElementById('view');
@@ -35,6 +43,9 @@ const state = {
   verification: 'off',
   write: null,
   game: null,
+  lanterns: null,
+  mahjong: null,
+  studyPane: 'practice',
   theme: readTheme(),
 };
 
@@ -44,7 +55,10 @@ const SUB = {
   quiz: 'быстрый квиз',
   builder: 'сборка предложений',
   write: 'прописи',
-  game: 'ловит иероглифы',
+  games: 'праздничная аркада',
+  catcher: 'ловит иероглифы',
+  lanterns: 'лопай фонарики',
+  mahjong: 'маджонг-блиц',
   words: 'ваша колода',
   lessons: 'короткие шаги',
   lesson: 'урок',
@@ -67,7 +81,7 @@ const FAQ = [
   },
   {
     q: 'Можно ли добавить слово без тонов?',
-    a: 'Да. В «Мои слова» нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
+    a: 'Да. Во вкладке «Учить» откройте «Мои слова», нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
   },
   {
     q: 'Как синхронизировать колоду?',
@@ -188,7 +202,15 @@ function frontToggle() {
     </div>`;
 }
 
-function renderStudy() {
+function studyPills() {
+  return `
+    <div class="segment" role="tablist" aria-label="Раздел учёбы">
+      <button type="button" data-study-pane="practice" class="${state.studyPane === 'practice' ? 'on' : ''}">Практика</button>
+      <button type="button" data-study-pane="words" class="${state.studyPane === 'words' ? 'on' : ''}">Мои слова</button>
+    </div>`;
+}
+
+function renderStudyPractice() {
   const due = dueCards().length;
   const total = state.cards.length;
   return `
@@ -197,7 +219,7 @@ function renderStudy() {
       <div>
         <p class="eyebrow">${esc(greeting())}</p>
         <h2>${due ? `${due} ${plural(due, 'карточка', 'карточки', 'карточек')} к повторению` : 'На сегодня всё'}</h2>
-        <p>${due ? 'Лаоша уже разложил колоду. Можно начать сразу.' : 'Новых повторений нет. Можно пройти квиз, собрать фразу или открыть урок.'}</p>
+        <p>${due ? 'Лаоша уже разложил колоду. Можно начать сразу.' : 'Новых повторений нет. Можно пройти квиз, собрать фразу, прописи или открыть свои слова.'}</p>
       </div>
     </section>
     ${frontToggle()}
@@ -219,11 +241,11 @@ function renderStudy() {
         <strong>Прописи</strong>
         <span>Пишите иероглиф пальцем по сетке и настоящему порядку черт.</span>
       </button>
-      <button class="mode" type="button" data-action="start-game">
-        <strong>Лаоша ловит иероглифы</strong>
-        <span>Короткая игра: журавль ловит знак, который подходит к подсказке.</span>
-      </button>
     </div>`;
+}
+
+function renderStudy() {
+  return `${studyPills()}${state.studyPane === 'words' ? renderWords() : renderStudyPractice()}`;
 }
 
 function currentCard() {
@@ -581,21 +603,34 @@ function renderProfile() {
     <p class="empty">Уроков пройдено: ${stats.lessonsCompleted || 0} из ${stats.lessonsTotal || 8}. Повторений сегодня: ${stats.reviewsToday || 0}.</p>`;
 }
 
+function currentArcade() {
+  if (state.view === 'catcher') return state.game;
+  if (state.view === 'lanterns') return state.lanterns;
+  if (state.view === 'mahjong') return state.mahjong;
+  return null;
+}
+
 function leavePractice() {
   unmountHandwriting();
-  unmountGame();
+  unmountCatcher();
+  unmountLanterns();
+  unmountMahjong();
   view.classList.remove('game-lock');
 }
 
 function render() {
   if (state.view !== 'write') unmountHandwriting();
-  if (state.view !== 'game') unmountGame();
-  view.classList.toggle('game-lock', state.view === 'game' && Boolean(state.game?.playing));
+  if (state.view !== 'catcher') unmountCatcher();
+  if (state.view !== 'lanterns') unmountLanterns();
+  if (state.view !== 'mahjong') unmountMahjong();
+  const arcade = currentArcade();
+  view.classList.toggle('game-lock', Boolean(arcade?.playing));
   document.getElementById('brand-sub').textContent = SUB[state.view] || SUB.study;
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const nav = button.getAttribute('data-nav');
     const active = nav === state.view
-      || (nav === 'study' && ['review', 'quiz', 'builder', 'write', 'game'].includes(state.view))
+      || (nav === 'study' && ['review', 'quiz', 'builder', 'write', 'words'].includes(state.view))
+      || (nav === 'games' && ['catcher', 'lanterns', 'mahjong'].includes(state.view))
       || (nav === 'lessons' && state.view === 'lesson')
       || (nav === 'profile' && state.view === 'faq');
     button.classList.toggle('on', active);
@@ -606,7 +641,10 @@ function render() {
     quiz: renderQuiz,
     builder: renderBuilder,
     write: () => renderHandwriting(state.write, { esc, pyHtml }),
-    game: () => renderGame(state.game, { esc, pyHtml }),
+    games: renderGamesLobby,
+    catcher: () => renderCatcher(state.game, { esc, pyHtml }),
+    lanterns: () => renderLanterns(state.lanterns, { esc, pyHtml }),
+    mahjong: () => renderMahjong(state.mahjong, { esc, pyHtml }),
     words: renderWords,
     lessons: renderLessons,
     lesson: renderLesson,
@@ -615,10 +653,12 @@ function render() {
   };
   view.innerHTML = (map[state.view] || renderStudy)();
   updateBadge();
-  if (state.view === 'words') bindWords();
+  if (state.view === 'words' || (state.view === 'study' && state.studyPane === 'words')) bindWords();
   if (state.view === 'profile') bindProfile();
   if (state.view === 'write' && state.write && !state.write.done) bindHandwriting();
-  if (state.view === 'game') bindGame();
+  if (state.view === 'catcher') bindCatcher();
+  if (state.view === 'lanterns') bindLanterns();
+  if (state.view === 'mahjong') bindMahjong();
 }
 
 function currentWriteCharDone() {
@@ -680,22 +720,62 @@ function bindHandwriting() {
   });
 }
 
-function bindGame() {
+function bindCatcher() {
   if (!state.game) return;
   window.requestAnimationFrame(() => {
-    if (state.view !== 'game' || !state.game) return;
-    mountGame(state.game, {
+    if (state.view !== 'catcher' || !state.game) return;
+    mountCatcher(state.game, {
       haptic,
       praise,
       onHud: () => {
-        if (!refreshGameHud(state.game, { esc, pyHtml })) render();
+        if (!refreshCatcherHud(state.game, { esc, pyHtml })) render();
       },
       onOver: () => render(),
     });
     if (state.game.pendingStart) {
       state.game.pendingStart = false;
-      startGameRound(state.game);
+      startCatcherRound(state.game);
+      refreshCatcherHud(state.game, { esc, pyHtml });
     }
+  });
+}
+
+function bindLanterns() {
+  if (!state.lanterns) return;
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'lanterns' || !state.lanterns) return;
+    mountLanterns(state.lanterns, {
+      haptic,
+      praise,
+      onHud: () => {
+        if (!refreshLanternHud(state.lanterns, { esc, pyHtml })) render();
+      },
+      onOver: () => render(),
+    });
+    if (state.lanterns.pendingStart) {
+      state.lanterns.pendingStart = false;
+      startLanternRound(state.lanterns);
+      refreshLanternHud(state.lanterns, { esc, pyHtml });
+    }
+  });
+}
+
+function bindMahjong() {
+  if (!state.mahjong) return;
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'mahjong' || !state.mahjong) return;
+    if (state.mahjong.pendingStart) {
+      state.mahjong.pendingStart = false;
+      startMahjongRound(state.mahjong);
+    }
+    mountMahjong(state.mahjong, {
+      haptic,
+      praise,
+      onHud: () => {
+        if (!refreshMahjongHud(state.mahjong, { esc, pyHtml })) render();
+      },
+      onOver: () => render(),
+    });
   });
 }
 
@@ -714,10 +794,29 @@ function startWrite() {
   render();
 }
 
-function startGame() {
-  state.game = createGameSession(state.cards, state.dictionary, state.game?.promptMode || 'both');
+function withMute(session) {
+  session.muted = isMuted();
+  return session;
+}
+
+function openCatcher() {
+  state.game = withMute(createCatcherSession(state.cards, state.dictionary, state.game?.promptMode || 'ru'));
   dismissPraise();
-  state.view = 'game';
+  state.view = 'catcher';
+  render();
+}
+
+function openLanterns() {
+  state.lanterns = withMute(createLanternSession(state.cards, state.dictionary, state.lanterns?.promptMode || 'ru'));
+  dismissPraise();
+  state.view = 'lanterns';
+  render();
+}
+
+function openMahjong() {
+  state.mahjong = withMute(createMahjongSession(state.cards, state.dictionary, state.mahjong?.matchMode || 'ru'));
+  dismissPraise();
+  state.view = 'mahjong';
   render();
 }
 
@@ -1177,6 +1276,19 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (target.dataset.action === 'go-games') {
+    dismissPraise();
+    leavePractice();
+    state.view = 'games';
+    render();
+    return;
+  }
+  if (target.dataset.studyPane) {
+    state.studyPane = target.dataset.studyPane === 'words' ? 'words' : 'practice';
+    state.view = 'study';
+    render();
+    return;
+  }
   if (target.dataset.action === 'go-profile') {
     dismissPraise();
     state.view = 'profile';
@@ -1205,8 +1317,25 @@ view.addEventListener('click', async (event) => {
     startWrite();
     return;
   }
-  if (target.dataset.action === 'start-game') {
-    startGame();
+  if (target.dataset.action === 'open-catcher') {
+    openCatcher();
+    return;
+  }
+  if (target.dataset.action === 'open-lanterns') {
+    openLanterns();
+    return;
+  }
+  if (target.dataset.action === 'open-mahjong') {
+    openMahjong();
+    return;
+  }
+  if (target.dataset.action === 'toggle-mute') {
+    unlockAudio();
+    const muted = toggleMuted();
+    if (state.game) state.game.muted = muted;
+    if (state.lanterns) state.lanterns.muted = muted;
+    if (state.mahjong) state.mahjong.muted = muted;
+    render();
     return;
   }
   if (target.dataset.writeLevel && state.write) {
@@ -1218,15 +1347,27 @@ view.addEventListener('click', async (event) => {
     skipWriteItem();
     return;
   }
-  if (target.dataset.gameMode && state.game) {
-    state.game.promptMode = target.dataset.gameMode;
+  if (target.dataset.gameMode && state.view === 'catcher' && state.game) {
+    state.game.promptMode = target.dataset.gameMode === 'pinyin' ? 'pinyin' : 'ru';
     render();
     return;
   }
-  if (target.dataset.action === 'game-start' && state.game) {
-    state.game.playing = true;
-    state.game.over = false;
-    state.game.pendingStart = true;
+  if (target.dataset.gameMode && state.view === 'lanterns' && state.lanterns) {
+    state.lanterns.promptMode = target.dataset.gameMode === 'pinyin' ? 'pinyin' : 'ru';
+    render();
+    return;
+  }
+  if (target.dataset.gameMode && state.view === 'mahjong' && state.mahjong) {
+    state.mahjong.matchMode = target.dataset.gameMode === 'pinyin' ? 'pinyin' : 'ru';
+    render();
+    return;
+  }
+  if (target.dataset.action === 'game-start') {
+    const arcade = currentArcade();
+    if (!arcade) return;
+    arcade.playing = true;
+    arcade.over = false;
+    arcade.pendingStart = true;
     render();
     return;
   }
@@ -1407,7 +1548,9 @@ document.querySelector('.tabbar').addEventListener('click', (event) => {
   closeTour();
   dismissPraise();
   leavePractice();
-  state.view = button.getAttribute('data-nav');
+  const nav = button.getAttribute('data-nav');
+  if (nav === 'study') state.studyPane = state.studyPane || 'practice';
+  state.view = nav;
   render();
 });
 
@@ -1417,7 +1560,7 @@ document.addEventListener('keydown', (event) => {
     closeSheet();
     closeTour();
   }
-  if (state.view === 'game') return;
+  if (['catcher', 'lanterns', 'mahjong'].includes(state.view)) return;
   if (state.view !== 'review' || !state.review) return;
   if (event.code === 'Space') {
     event.preventDefault();
@@ -1433,7 +1576,7 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.token) {
     refreshAll().then(() => {
-      if (['study', 'words', 'lessons', 'profile'].includes(state.view)) render();
+      if (['study', 'words', 'games', 'lessons', 'profile'].includes(state.view)) render();
     }).catch(() => {});
   }
 });

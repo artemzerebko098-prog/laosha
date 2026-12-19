@@ -779,6 +779,120 @@ th { color: var(--faint); font-weight: 600; font-size: 12px; }
 }
 .game-pad button { min-height: 48px; }
 .game-lobby { padding-bottom: 8px; }
+.game-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.game-top .back-link { padding-bottom: 0; }
+.mute-btn { min-height: 34px; font-size: 12px; }
+.arcade-hello { margin-bottom: 8px; }
+.arcade-tools { margin: 4px 0 12px; }
+.arcade-tools .lede { margin: 0; }
+.game-cards { display: flex; flex-direction: column; gap: 12px; }
+.game-card {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 12px;
+  align-items: center;
+  text-align: left;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--text);
+  min-height: 108px;
+  box-shadow: var(--shadow);
+}
+.game-card.catcher {
+  background:
+    radial-gradient(120px 80px at 12% 20%, rgba(255, 196, 92, 0.28), transparent 70%),
+    linear-gradient(135deg, rgba(196, 58, 48, 0.28), var(--card));
+}
+.game-card.lanterns {
+  background:
+    radial-gradient(120px 80px at 12% 20%, rgba(255, 120, 72, 0.3), transparent 70%),
+    linear-gradient(135deg, rgba(212, 92, 48, 0.26), var(--card));
+}
+.game-card.mahjong {
+  background:
+    radial-gradient(120px 80px at 12% 20%, rgba(72, 168, 120, 0.28), transparent 70%),
+    linear-gradient(135deg, rgba(46, 122, 92, 0.24), var(--card));
+}
+.game-card-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  display: grid;
+  place-items: center;
+  font-size: 30px;
+  background: rgba(255, 246, 228, 0.12);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+[data-theme="light"] .game-card-icon { background: rgba(255, 250, 243, 0.8); }
+.game-card-body { display: flex; flex-direction: column; gap: 4px; }
+.game-card-body strong { font-size: 17px; letter-spacing: -0.03em; }
+.game-card-body span { color: var(--muted); font-size: 13px; line-height: 1.4; }
+.game-card-body em { font-style: normal; color: var(--brass); font-size: 13px; font-weight: 700; }
+.mahjong-shell { min-height: 0; }
+.mahjong-timer { margin-bottom: 8px; }
+.mj-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 4px;
+}
+.mj-tile {
+  min-height: 84px;
+  height: 84px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background:
+    linear-gradient(180deg, #fff8ea, #f0e0c4);
+  color: #7a241c;
+  font-weight: 700;
+  box-shadow: 0 6px 0 #c9a36a, var(--shadow);
+  padding: 8px 6px;
+  line-height: 1.2;
+  overflow: hidden;
+}
+.mj-tile.hanzi {
+  font-family: var(--hanzi);
+  font-size: 28px;
+  color: #9d2d28;
+}
+.mj-tile.gloss {
+  font-family: var(--font);
+  font-size: 13px;
+  color: #2f4a38;
+  overflow-wrap: anywhere;
+}
+[data-theme="dark"] .mj-tile {
+  background: linear-gradient(180deg, #f7ecd4, #e4d0aa);
+}
+.mj-tile.selected {
+  outline: 2px solid var(--brass);
+  transform: translateY(-2px);
+}
+.mj-tile.match {
+  background: linear-gradient(180deg, #ffe7a3, #f0c36a);
+  color: #6a3d10;
+}
+.mj-tile.wrong {
+  animation: mj-shake 0.36s ease;
+  background: linear-gradient(180deg, #f3c2bc, #e08a84);
+  color: #5a1c18;
+}
+.mj-tile.gone {
+  visibility: hidden;
+  box-shadow: none;
+  min-height: 72px;
+}
+@keyframes mj-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
 
 @media (min-width: 980px) {
   .stage {
@@ -816,6 +930,14 @@ th { color: var(--faint); font-weight: 600; font-size: 12px; }
   .game-pad { display: none; }
 }
 
+@media (max-width: 420px) {
+  .mj-tile { min-height: 78px; height: 78px; }
+  .mj-tile.hanzi { font-size: 26px; }
+  .mj-tile.gloss { font-size: 13px; }
+  .game-card { grid-template-columns: 56px 1fr; min-height: 100px; }
+  .game-card-icon { width: 56px; height: 56px; font-size: 26px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .flip, .peek, .theme-knob i { transition: none; }
+  .flip, .peek, .theme-knob i, .mj-tile.wrong { transition: none; animation: none; }
 }

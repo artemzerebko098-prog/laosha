@@ -10,6 +10,8 @@ import { lessons } from '../data/lessons.js';
 import { numberedToMarked, suggestWords } from '../shared/pinyin.js';
 import { schedule } from '../shared/srs.js';
 import { signInitData, verifyInitData } from '../server/telegram.js';
+import { SHARE_CONFIG } from '../public/js/config.js';
+import { scoreShareText } from '../public/js/share.js';
 import {
   applyHearts,
   buildMahjongBoard,
@@ -112,6 +114,15 @@ test('mahjong board keeps matching pairs for translation and pinyin', () => {
   const pinyinBoard = buildMahjongBoard(pool, { pairs: 4, mode: 'pinyin', rng: () => 0.2 });
   const sample = pinyinBoard.find((tile) => tile.side === 'gloss');
   assert.equal(sample.label, sample.pinyin);
+});
+
+test('share config and score text stay editable and grammatical', () => {
+  assert.equal(SHARE_CONFIG.title, 'Лаоша — китайский с нуля');
+  assert.equal(SHARE_CONFIG.text, 'Учу китайский с нуля в «Лаоше» — карточки, прописи пальцем и мини-игры бесплатно!');
+  assert.equal(SHARE_CONFIG.url, '');
+  assert.equal(scoreShareText(1), 'Набрал 1 очко в «Лаоше»! Попробуй побить мой рекорд:');
+  assert.equal(scoreShareText(2), 'Набрал 2 очка в «Лаоше»! Попробуй побить мой рекорд:');
+  assert.equal(scoreShareText(140), 'Набрал 140 очков в «Лаоше»! Попробуй побить мой рекорд:');
 });
 
 test('sm-2 again returns in ten minutes and good grows the interval', () => {
@@ -233,6 +244,8 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, /data-nav="lessons"/);
     assert.match(html, /data-nav="profile"/);
     assert.match(html, />Игры</);
+    assert.match(html, /data-action="share-app"/);
+    assert.match(html, /aria-label="Поделиться приложением"/);
     assert.doesNotMatch(html, /data-nav="words"/);
 
     for (const pathname of [
@@ -260,6 +273,26 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     const arcade = await fetch(`http://127.0.0.1:${port}/shared/arcade.js`);
     assert.equal(arcade.status, 200);
     assert.match(await arcade.text(), /buildWaveItems/);
+
+    const configJs = await fetch(`http://127.0.0.1:${port}/js/config.js`);
+    assert.equal(configJs.status, 200);
+    const configBody = await configJs.text();
+    assert.match(configBody, /export const SHARE_CONFIG/);
+    assert.match(configBody, /Лаоша — китайский с нуля/);
+    assert.match(configBody, /Учу китайский с нуля в «Лаоше»/);
+
+    const shareJs = await fetch(`http://127.0.0.1:${port}/js/share.js`);
+    assert.equal(shareJs.status, 200);
+    const shareBody = await shareJs.text();
+    assert.match(shareBody, /export async function shareApp/);
+    assert.match(shareBody, /navigator\.share/);
+    assert.match(shareBody, /t\.me\/share\/url/);
+    assert.match(shareBody, /Ссылка скопирована — можно отправить другу!/);
+
+    const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
+    const swBody = await sw.text();
+    assert.match(swBody, /laosha-shell-v3/);
+    assert.match(swBody, /\/js\/share\.js/);
 
     const badHanzi = await call(port, '/api/hanzi/abc');
     assert.equal(badHanzi.status, 400);

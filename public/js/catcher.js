@@ -455,6 +455,7 @@ export function renderCatcher(state, helpers) {
       </div>
       <div class="stack" style="margin-top:16px">
         <button class="primary" type="button" data-action="game-start">Ещё раунд</button>
+        <button class="ghost" type="button" data-action="share-score">Поделиться с другом</button>
         <button class="ghost" type="button" data-action="open-catcher">К началу игры</button>
       </div>`;
   }

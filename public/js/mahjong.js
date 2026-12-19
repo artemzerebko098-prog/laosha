@@ -253,6 +253,7 @@ export function renderMahjong(state, { esc }) {
       </div>
       <div class="stack" style="margin-top:16px">
         <button class="primary" type="button" data-action="game-start">Сыграть ещё</button>
+        <button class="ghost" type="button" data-action="share-score">Поделиться с другом</button>
         <button class="ghost" type="button" data-action="open-mahjong">К началу игры</button>
       </div>`;
   }

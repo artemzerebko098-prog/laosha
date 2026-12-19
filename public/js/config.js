@@ -5,6 +5,16 @@ export const CONTACTS = {
   telegramUrl: 'https://t.me/laosha_support',
 };
 
+/**
+ * Тексты и ссылка для «Поделиться приложением».
+ * url: пустая строка — текущий origin. Сюда можно поставить ссылку на Telegram-бота или свой домен.
+ */
+export const SHARE_CONFIG = {
+  title: 'Лаоша — китайский с нуля',
+  text: 'Учу китайский с нуля в «Лаоше» — карточки, прописи пальцем и мини-игры бесплатно!',
+  url: '',
+};
+
 export const THEME_KEY = 'laosha.theme';
 export const TOUR_KEY = 'laosha.tour.done';
 export const GAME_SCORE_KEY = 'laosha.game.highscore';

@@ -3,6 +3,7 @@ import { previewLabels } from '/shared/srs.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, praise } from './mascot.js';
 import { CONTACTS } from './config.js';
+import { copyAppLink, scoreShareText, shareApp } from './share.js';
 import { applyTheme, readTheme, toggleTheme } from './theme.js';
 import { closeTour, resetTourFlag, shouldShowTour, startTour } from './tour.js';
 import {
@@ -578,6 +579,18 @@ function renderProfile() {
       <div class="stack" style="margin-top:10px">
         <button class="ghost" type="button" data-action="replay-tour">Пройти обучение снова</button>
         <button class="ghost" type="button" data-action="open-faq">Частые вопросы и контакты</button>
+      </div>
+    </div>
+    <div class="share-card">
+      <p class="eyebrow">поделиться</p>
+      <h3>Поделиться приложением</h3>
+      <p class="lede">Отправьте «Лаошу» другу — карточки, прописи пальцем и мини-игры бесплатно.</p>
+      <div class="stack" style="margin-top:12px">
+        <button class="primary" type="button" data-action="share-app">Поделиться приложением</button>
+        <button class="ghost share-copy" type="button" data-action="copy-app-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M6 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          Скопировать ссылку
+        </button>
       </div>
     </div>
     <div class="stats">
@@ -1371,6 +1384,19 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (target.dataset.action === 'share-app') {
+    shareApp();
+    return;
+  }
+  if (target.dataset.action === 'copy-app-link') {
+    copyAppLink();
+    return;
+  }
+  if (target.dataset.action === 'share-score') {
+    const arcade = currentArcade();
+    shareApp(scoreShareText(arcade?.score || 0));
+    return;
+  }
   if (target.dataset.action === 'toggle-theme') {
     state.theme = toggleTheme(tg);
     render();
@@ -1539,6 +1565,12 @@ view.addEventListener('click', async (event) => {
     state.view = 'profile';
     render();
   }
+});
+
+document.querySelector('.app-header').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-action="share-app"]');
+  if (!button) return;
+  shareApp();
 });
 
 document.querySelector('.tabbar').addEventListener('click', (event) => {

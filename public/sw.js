@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v2';
+const CACHE = 'laosha-shell-v3';
 const SHELL = [
   '/',
   '/index.html',
@@ -7,6 +7,7 @@ const SHELL = [
   '/js/audio.js',
   '/js/mascot.js',
   '/js/config.js',
+  '/js/share.js',
   '/js/theme.js',
   '/js/tour.js',
   '/js/handwriting.js',

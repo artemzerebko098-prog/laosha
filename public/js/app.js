@@ -1587,11 +1587,12 @@ document.querySelector('.tabbar').addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.target.matches('input, textarea')) return;
   if (event.key === 'Escape') {
     closeSheet();
     closeTour();
+    return;
   }
+  if (event.target.matches('input, textarea')) return;
   if (['catcher', 'lanterns', 'mahjong'].includes(state.view)) return;
   if (state.view !== 'review' || !state.review) return;
   if (event.code === 'Space') {

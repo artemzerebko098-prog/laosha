@@ -10,6 +10,20 @@ import { lessons } from '../data/lessons.js';
 import { numberedToMarked, suggestWords } from '../shared/pinyin.js';
 import { schedule } from '../shared/srs.js';
 import { signInitData, verifyInitData } from '../server/telegram.js';
+import {
+  applyHearts,
+  buildMahjongBoard,
+  buildWaveItems,
+  catcherCatchResult,
+  catcherMissResult,
+  gamePool,
+  lanternEscapeResult,
+  lanternTapResult,
+  mahjongMatch,
+  mahjongPairCount,
+  pickTarget,
+  waveContainsTarget,
+} from '../shared/arcade.js';
 
 const BOT = '123456:TESTTOKEN';
 
@@ -48,6 +62,56 @@ test('dictionary, pinyin and lessons are ready', () => {
     for (const id of lesson.vocab) assert.ok(ids.has(id), `${lesson.id} missing ${id}`);
     assert.ok(lesson.sentences.length >= 3);
   }
+});
+
+test('arcade waves always include the target and ignore missed distractors', () => {
+  const pool = gamePool([], dictionary);
+  assert.ok(pool.length >= 4);
+  let previous = null;
+  for (let i = 0; i < 80; i += 1) {
+    const target = pickTarget(pool, previous, () => (i * 0.17) % 1);
+    previous = target;
+    for (const size of [3, 4, 5]) {
+      const wave = buildWaveItems(pool, target, size, () => ((i + size) * 0.31) % 1);
+      assert.equal(waveContainsTarget(wave, target.hanzi), true);
+      assert.equal(wave.filter((item) => item.hanzi === target.hanzi).length, 1);
+      assert.ok(wave.length >= 3 && wave.length <= 5);
+    }
+    const missDistractor = catcherMissResult(target.hanzi, 'другой');
+    assert.equal(missDistractor.heartsDelta, 0);
+    assert.equal(missDistractor.nextWave, false);
+    const missTarget = catcherMissResult(target.hanzi, target.hanzi);
+    assert.equal(missTarget.heartsDelta, -1);
+    const wrong = catcherCatchResult(target.hanzi, 'чужой');
+    assert.equal(wrong.heartsDelta, -1);
+    const hit = catcherCatchResult(target.hanzi, target.hanzi);
+    assert.equal(hit.heartsDelta, 0);
+    assert.equal(hit.nextWave, true);
+    assert.equal(lanternEscapeResult(target.hanzi, 'мимо').heartsDelta, 0);
+    assert.equal(lanternTapResult(target.hanzi, target.hanzi).kind, 'hit');
+    assert.equal(applyHearts(3, missDistractor.heartsDelta), 3);
+  }
+});
+
+test('mahjong board keeps matching pairs for translation and pinyin', () => {
+  const pool = gamePool([], dictionary);
+  const pairs = mahjongPairCount(pool.length, 390);
+  assert.equal(pairs, 4);
+  const board = buildMahjongBoard(pool, { pairs, mode: 'ru', rng: () => 0.42 });
+  assert.equal(board.length, 8);
+  const hanzi = board.filter((tile) => tile.side === 'hanzi');
+  const gloss = board.filter((tile) => tile.side === 'gloss');
+  assert.equal(hanzi.length, 4);
+  assert.equal(gloss.length, 4);
+  for (const tile of hanzi) {
+    const mate = gloss.find((item) => item.pairId === tile.pairId);
+    assert.ok(mate);
+    assert.equal(mahjongMatch(tile, mate), true);
+    assert.equal(mate.label, tile.translation);
+  }
+  const pinyinBoard = buildMahjongBoard(pool, { pairs: 4, mode: 'pinyin', rng: () => 0.2 });
+  const sample = pinyinBoard.find((tile) => tile.side === 'gloss');
+  assert.equal(sample.label, sample.pinyin);
 });
 
 test('sm-2 again returns in ten minutes and good grows the interval', () => {
@@ -164,6 +228,12 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, /rel="manifest"/);
     assert.match(html, /apple-touch-icon\.png/);
     assert.match(html, /apple-mobile-web-app-status-bar-style/);
+    assert.match(html, /data-nav="study"/);
+    assert.match(html, /data-nav="games"/);
+    assert.match(html, /data-nav="lessons"/);
+    assert.match(html, /data-nav="profile"/);
+    assert.match(html, />Игры</);
+    assert.doesNotMatch(html, /data-nav="words"/);
 
     for (const pathname of [
       '/manifest.webmanifest',
@@ -186,6 +256,10 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     const vendor = await fetch(`http://127.0.0.1:${port}/vendor/hanzi-writer.js`);
     assert.equal(vendor.status, 200);
     assert.match(await vendor.text(), /HanziWriter/);
+
+    const arcade = await fetch(`http://127.0.0.1:${port}/shared/arcade.js`);
+    assert.equal(arcade.status, 200);
+    assert.match(await arcade.text(), /buildWaveItems/);
 
     const badHanzi = await call(port, '/api/hanzi/abc');
     assert.equal(badHanzi.status, 400);

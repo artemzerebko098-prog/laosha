@@ -1,7 +1,7 @@
 import { teaSteps } from './progress.js';
 
 export const DAILY_GOALS = {
-  5: { minutes: 5, cards: 5, writes: 2, games: 1, label: '5 минут — спокойный темп' },
+  5: { minutes: 5, cards: 5, writes: 2, games: 1, label: '5 минут' },
   10: { minutes: 10, cards: 8, writes: 3, games: 1, label: '10 минут — оптимальный темп' },
   15: { minutes: 15, cards: 12, writes: 4, games: 2, label: '15 минут — активное обучение' },
 };

@@ -1,11 +1,12 @@
-import { isDueCard, isHardCard, knowledgeProgress } from './study.js';
+import { isDueCard, isHardCard, isMasteredWord, knowledgeProgress, wordStatus } from './study.js';
 
 export const DICTIONARY_FILTERS = [
   { id: 'all', label: 'Все слова' },
   { id: 'new', label: 'Новые' },
   { id: 'learning', label: 'Изучаю' },
+  { id: 'reinforcing', label: 'Закрепляю' },
   { id: 'hard', label: 'Сложные' },
-  { id: 'mastered', label: 'Выученные' },
+  { id: 'mastered', label: 'Выучено' },
   { id: 'favorites', label: 'Избранное' },
   { id: 'custom', label: 'Добавленные мной' },
 ];
@@ -19,20 +20,22 @@ export function isFavoriteCard(card) {
 }
 
 export function isMasteredCard(card) {
-  return Number(card?.repetitions) >= 2 || Number(card?.intervalDays ?? card?.interval_days) >= 6;
+  return isMasteredWord(card);
 }
 
-export function isLearningCard(card, now = Date.now()) {
-  if (!card) return false;
-  if (Number(card.repetitions) === 0) return false;
-  if (isMasteredCard(card)) return false;
-  return true;
+export function isLearningCard(card) {
+  return wordStatus(card) === 'learning';
+}
+
+export function isReinforcingCard(card) {
+  return wordStatus(card) === 'reinforcing';
 }
 
 export function filterDictionaryCards(cards = [], filter = 'all', now = Date.now()) {
   return cards.filter((card) => {
-    if (filter === 'new') return Number(card.repetitions) === 0;
-    if (filter === 'learning') return isLearningCard(card, now);
+    if (filter === 'new') return false;
+    if (filter === 'learning') return isLearningCard(card);
+    if (filter === 'reinforcing') return isReinforcingCard(card);
     if (filter === 'hard') return isHardCard(card, now) || Number(card.lapses) > 0;
     if (filter === 'mastered') return isMasteredCard(card);
     if (filter === 'favorites') return isFavoriteCard(card);
@@ -48,6 +51,7 @@ export function dictionaryCounts(cards = [], now = Date.now()) {
     all: cards.length,
     new: filterDictionaryCards(cards, 'new', now).length,
     learning: filterDictionaryCards(cards, 'learning', now).length,
+    reinforcing: filterDictionaryCards(cards, 'reinforcing', now).length,
     hard: filterDictionaryCards(cards, 'hard', now).length,
     mastered: filterDictionaryCards(cards, 'mastered', now).length,
     favorites: filterDictionaryCards(cards, 'favorites', now).length,

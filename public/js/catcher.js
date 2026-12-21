@@ -446,7 +446,7 @@ export function renderCatcher(state, helpers) {
   if (state.pool.length < 4) {
     return `
       <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <p class="empty">Для игры нужно хотя бы четыре изученных слова. Пройдите урок 1 или включите свободную практику.</p>
+      <p class="empty">Для игры нужно хотя бы четыре знакомых слова. Пройди урок 1 или включи свободную практику.</p>
       <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (!state.playing && !state.over) {
@@ -458,7 +458,7 @@ export function renderCatcher(state, helpers) {
           <div>
             <p class="eyebrow">аркада</p>
             <h2>Лаоша ловит иероглифы</h2>
-            <p>Ведите журавля пальцем, касанием слева/справа или кнопками. В каждой волне есть нужный знак. Рекорд: ${state.best}.</p>
+            <p>Веди журавля пальцем, касанием слева/справа или кнопками. В каждой волне есть нужный знак. Рекорд: ${state.best}.</p>
           </div>
         </section>
         <div class="segment" role="group" aria-label="Подсказка">
@@ -483,10 +483,10 @@ export function renderCatcher(state, helpers) {
         <span class="meta">серия ${state.combo}</span>
       </div>
       <div class="game-prompt">
-        <p class="eyebrow">поймайте знак</p>
+        <p class="eyebrow">поймай знак</p>
         ${promptHtml(state, helpers)}
       </div>
-      <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Ведите Лаошу и ловите нужный знак'}</div></div>
+      <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Веди Лаошу и лови нужный знак'}</div></div>
       <div class="game-stage">
         <canvas id="game-canvas" data-game="catcher"></canvas>
       </div>
@@ -507,10 +507,10 @@ export function refreshCatcherHud(state, helpers) {
     ${heartsHtml(state.hearts)}
     <span class="meta">серия ${state.combo}</span>`;
   prompt.innerHTML = `
-    <p class="eyebrow">поймайте знак</p>
+    <p class="eyebrow">поймай знак</p>
     ${promptHtml(state, helpers)}`;
   if (teachHost) {
-    teachHost.innerHTML = `<div class="game-teach">${state.teach ? helpers.esc(state.teach) : 'Ведите Лаошу и ловите нужный знак'}</div>`;
+    teachHost.innerHTML = `<div class="game-teach">${state.teach ? helpers.esc(state.teach) : 'Веди Лаошу и лови нужный знак'}</div>`;
   }
   return true;
 }

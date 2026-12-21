@@ -7,6 +7,15 @@ export const LESSON_CHAPTERS = [
 
 export const LESSON_STAGES = ['intro', 'listen', 'check', 'vocab', 'quiz', 'complete'];
 
+export const ERROR_KIND_LABELS = {
+  word: 'Слова',
+  tone: 'Тоны',
+  pronunciation: 'Произношение',
+  grammar: 'Грамматика',
+  sentence: 'Предложения',
+  quiz: 'Вопросы из зачётов',
+};
+
 export function chapterForLesson(lessonId) {
   return LESSON_CHAPTERS.find((chapter) => chapter.lessonIds.includes(lessonId)) || LESSON_CHAPTERS[0];
 }
@@ -53,19 +62,91 @@ export function listenItems(lesson = {}) {
       items.push({ zh: word.hanzi, py: word.pinyin, ru: word.ru, kind: 'audio' });
     }
   }
-  return items.slice(0, 8);
+  return items;
+}
+
+export function vocabPageSize(lesson = {}) {
+  if (lesson.vocabPageSize) return lesson.vocabPageSize;
+  if (lesson.id === 'tones' || lesson.id === 'greetings') return 3;
+  return 4;
 }
 
 export function vocabPages(words = [], size = 4) {
   const pages = [];
   const list = [...words];
-  const pageSize = Math.max(3, Math.min(5, size));
+  const pageSize = Math.max(1, Number(size) || 4);
   for (let i = 0; i < list.length; i += pageSize) pages.push(list.slice(i, i + pageSize));
   return pages.length ? pages : [[]];
 }
 
-export function quickCheckForLesson(lesson = {}) {
-  const first = (lesson.quiz || [])[0];
+export function lessonVocabPages(lesson = {}) {
+  return vocabPages(lesson.vocabWords || [], vocabPageSize(lesson));
+}
+
+export function buildLessonSteps(lesson = {}) {
+  const source = Array.isArray(lesson.steps) && lesson.steps.length
+    ? lesson.steps
+    : fallbackSteps(lesson);
+  const steps = [];
+  for (const step of source) {
+    if (step.kind === 'vocab') {
+      const pages = vocabPages(lesson.vocabWords || [], step.pageSize || vocabPageSize(lesson));
+      pages.forEach((page, index) => {
+        steps.push({
+          ...step,
+          id: pages.length === 1 ? step.id : `${step.id}-${index + 1}`,
+          baseId: step.id,
+          page,
+          pageIndex: index,
+          pageCount: pages.length,
+        });
+      });
+    } else {
+      steps.push({ ...step, baseId: step.id });
+    }
+  }
+  return steps;
+}
+
+function fallbackSteps(lesson = {}) {
+  return [
+    { id: `${lesson.id || 'lesson'}-intro`, kind: 'explain', kicker: 'коротко о главном', title: lesson.title || 'Урок', paragraphs: introSentences(lesson) },
+    { id: `${lesson.id || 'lesson'}-listen`, kind: 'listen', kicker: 'слушай и повторяй', title: 'Примеры', items: listenItems(lesson) },
+    { id: `${lesson.id || 'lesson'}-words`, kind: 'vocab', kicker: 'слова урока', title: 'Слова', pageSize: vocabPageSize(lesson) },
+  ];
+}
+
+export function stepCovers(steps = [], taughtInStep) {
+  const wanted = String(taughtInStep || '');
+  if (!wanted) return false;
+  return steps.some((step) => step.id === wanted || step.baseId === wanted);
+}
+
+export function auditQuizSteps(lessons = []) {
+  const problems = [];
+  for (const lesson of lessons) {
+    const steps = buildLessonSteps(lesson);
+    const ids = new Set(steps.flatMap((step) => [step.id, step.baseId].filter(Boolean)));
+    for (const question of lesson.quiz || []) {
+      if (!question.taughtInStep) {
+        problems.push(`${lesson.id}:${question.id} has no taughtInStep`);
+        continue;
+      }
+      if (!ids.has(question.taughtInStep) || !stepCovers(steps, question.taughtInStep)) {
+        problems.push(`${lesson.id}:${question.id} points to missing step ${question.taughtInStep}`);
+      }
+      if (question.taughtInStep === 'cheat' || question.taughtInStep === 'cheat-sheet') {
+        problems.push(`${lesson.id}:${question.id} is tied to the cheat sheet`);
+      }
+    }
+  }
+  return problems;
+}
+
+export function quickCheckForLesson(lesson = {}, step = null) {
+  const questionId = step?.questionId;
+  const linked = questionId ? (lesson.quiz || []).find((item) => item.id === questionId) : null;
+  const first = linked || (lesson.quiz || [])[0];
   if (first) {
     return {
       q: first.q,
@@ -77,7 +158,7 @@ export function quickCheckForLesson(lesson = {}) {
   }
   const word = (lesson.vocabWords || [])[0];
   return {
-    q: word ? `Что означает ${word.hanzi}?` : 'Проверьте себя',
+    q: word ? `Что означает ${word.hanzi}?` : 'Проверь себя',
     options: [word?.ru || 'привет', 'спасибо', 'пока'],
     correct: word?.ru || 'привет',
     explanation: word ? `${word.hanzi} значит «${word.ru}».` : '',
@@ -85,15 +166,26 @@ export function quickCheckForLesson(lesson = {}) {
   };
 }
 
-export function createLessonFlow(lesson = {}) {
+export function createLessonFlow(lesson = {}, stepIndex = 0) {
+  const steps = buildLessonSteps(lesson);
+  const raw = lesson.completed ? 0 : Math.max(0, Number(stepIndex) || 0);
+  const index = Math.min(raw, steps.length);
+  const step = steps[index] || null;
   return {
     lessonId: lesson.id,
-    stage: 'intro',
-    vocabPage: 0,
+    stepIndex: index,
+    stage: index >= steps.length ? 'quiz' : (step?.kind || 'explain'),
+    vocabPage: step?.pageIndex || 0,
     checkPicked: null,
     checkOk: null,
     cheatOpen: false,
   };
+}
+
+export function currentLessonStep(lesson = {}, flow = {}) {
+  const steps = buildLessonSteps(lesson);
+  const index = Math.max(0, Math.min(Number(flow.stepIndex) || 0, steps.length));
+  return { steps, index, step: steps[index] || null, readyForQuiz: index >= steps.length };
 }
 
 export function lessonStageIndex(stage) {
@@ -103,28 +195,56 @@ export function lessonStageIndex(stage) {
 
 export function lessonProgressRatio(flow = {}, lesson = {}) {
   if (flow.stage === 'complete') return 1;
-  if (flow.stage === 'quiz') return 0.82;
-  const pages = vocabPages(lesson.vocabWords || []).length;
-  if (flow.stage === 'vocab') {
-    return 0.55 + (0.2 * ((flow.vocabPage || 0) + 1)) / Math.max(pages, 1);
+  const steps = buildLessonSteps(lesson);
+  if (!steps.length) return 0.1;
+  const index = Math.max(0, Number(flow.stepIndex) || 0);
+  if (index >= steps.length) return 0.92;
+  return Math.min(0.9, (index + 1) / (steps.length + 1));
+}
+
+export function nextLessonStep(flow = {}, lesson = {}) {
+  const steps = buildLessonSteps(lesson);
+  const nextIndex = (Number(flow.stepIndex) || 0) + 1;
+  if (nextIndex >= steps.length) {
+    return { ...flow, stepIndex: steps.length, stage: 'quiz', checkPicked: null, checkOk: null };
   }
-  const base = { intro: 0.12, listen: 0.32, check: 0.5 };
-  return base[flow.stage] || 0.1;
+  const step = steps[nextIndex];
+  return {
+    ...flow,
+    stepIndex: nextIndex,
+    stage: step?.kind || 'explain',
+    vocabPage: step?.pageIndex || 0,
+    checkPicked: null,
+    checkOk: null,
+  };
 }
 
 export function nextLessonStage(flow = {}, lesson = {}) {
-  if (flow.stage === 'intro') return { ...flow, stage: 'listen' };
-  if (flow.stage === 'listen') return { ...flow, stage: 'check', checkPicked: null, checkOk: null };
-  if (flow.stage === 'check') return { ...flow, stage: 'vocab', vocabPage: 0 };
+  return nextLessonStep({ ...flow, stepIndex: flow.stepIndex ?? stageToIndex(flow, lesson) }, lesson);
+}
+
+function stageToIndex(flow = {}, lesson = {}) {
+  const steps = buildLessonSteps(lesson);
+  if (flow.stage === 'intro') return steps.findIndex((step) => step.kind === 'explain');
+  if (flow.stage === 'listen') return steps.findIndex((step) => step.kind === 'listen');
+  if (flow.stage === 'check') return steps.findIndex((step) => step.kind === 'check');
   if (flow.stage === 'vocab') {
-    const pages = vocabPages(lesson.vocabWords || []);
-    if ((flow.vocabPage || 0) + 1 < pages.length) {
-      return { ...flow, vocabPage: (flow.vocabPage || 0) + 1 };
-    }
-    return { ...flow, stage: 'quiz' };
+    const vocabIndexes = steps.map((step, index) => (step.kind === 'vocab' ? index : -1)).filter((index) => index >= 0);
+    return vocabIndexes[flow.vocabPage || 0] ?? vocabIndexes[0] ?? 0;
   }
-  if (flow.stage === 'quiz') return { ...flow, stage: 'complete' };
-  return flow;
+  return Number(flow.stepIndex) || 0;
+}
+
+export function metWordsPhrase(count) {
+  const n = Number(count) || 0;
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `Ты познакомился с ${n} новым словом`;
+  return `Ты познакомился с ${n} новыми словами`;
+}
+
+export function errorKindLabel(kind) {
+  return ERROR_KIND_LABELS[kind] || ERROR_KIND_LABELS.quiz;
 }
 
 export const TONE_CURVES = {

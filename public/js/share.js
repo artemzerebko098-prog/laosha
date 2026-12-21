@@ -250,7 +250,7 @@ export function openShareSheet({ title, text, url, selectUrl = false } = {}) {
       if (clipOk && !syncOk) markCopied(copyBtn);
       if (!clipOk && !syncOk) {
         selectShareUrl(input);
-        toast('Скопируйте ссылку вручную');
+        toast('Скопируй ссылку вручную');
       }
     });
   });

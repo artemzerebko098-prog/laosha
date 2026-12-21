@@ -1418,7 +1418,19 @@ th { color: var(--faint); font-weight: 600; font-size: 14px; }
 .write-picker { margin: 8px 0 12px; }
 .write-picker .chip { display: inline-flex; flex-direction: column; min-height: 42px; }
 .write-hanzi-hidden { letter-spacing: 0.2em; color: var(--faint); }
-.error-row { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
+.error-row { display: grid; grid-template-columns: 1fr; gap: 8px; align-items: start; }
+.error-group { display: flex; flex-direction: column; gap: 10px; }
+.kind-badge {
+  display: inline-flex;
+  width: fit-content;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+.error-row .option { width: 100%; text-align: left; }
 .welcome-back { margin: 12px 0; }
 .mode:disabled { opacity: 0.5; }
 .hero-cta { margin: 0 0 14px; }

@@ -23,8 +23,8 @@ import {
   createLessonFlow,
   groupLessonsByChapter,
   lessonVisualState,
-  nextLessonStage,
-  vocabPages,
+  lessonVocabPages,
+  nextLessonStep,
 } from '../shared/lesson-flow.js';
 import { filterDictionaryCards } from '../shared/dictionary-filters.js';
 import {
@@ -83,15 +83,14 @@ test('step-by-step lesson flow keeps cheat-sheet content and chapter grouping', 
   const chapters = groupLessonsByChapter(lessons);
   assert.deepEqual(chapters.map((chapter) => chapter.title), ['Первые шаги', 'Знакомство', 'Каждый день', 'В городе']);
   assert.equal(chapters[0].lessons.length, 2);
-  const flow = createLessonFlow(lessons[0]);
-  assert.equal(flow.stage, 'intro');
-  const listen = nextLessonStage(flow, lessons[0]);
+  const lesson1 = { ...lessons[0], vocabWords: lessons[0].vocab.map((id) => dictionaryById.get(id)) };
+  const flow = createLessonFlow(lesson1);
+  assert.equal(flow.stage, 'explain');
+  const listen = nextLessonStep(flow, lesson1);
   assert.equal(listen.stage, 'listen');
-  const check = nextLessonStage(listen, lessons[0]);
+  const check = nextLessonStep(listen, lesson1);
   assert.equal(check.stage, 'check');
-  const vocab = nextLessonStage(check, { ...lessons[0], vocabWords: lessons[0].vocab.map((id) => dictionaryById.get(id)) });
-  assert.equal(vocab.stage, 'vocab');
-  assert.ok(vocabPages(lessons[0].vocab.map((id) => dictionaryById.get(id))).length >= 2);
+  assert.deepEqual(lessonVocabPages(lesson1).map((page) => page.length), [3, 3, 3]);
   assert.equal(lessonVisualState({ completed: true }), 'completed');
   assert.equal(lessonVisualState({ id: 'tones', opened: true }, { currentId: 'tones' }), 'current');
   assert.ok(lessons[0].sections.length > 8);
@@ -106,8 +105,9 @@ test('dictionary filters split new, learning, hard, mastered, favorites and cust
     { hanzi: '谢谢你', repetitions: 0, intervalDays: 0, dueAt: '2026-12-20', dictId: null, favorite: false, lapses: 2 },
   ];
   assert.equal(filterDictionaryCards(cards, 'all', now).length, 4);
-  assert.equal(filterDictionaryCards(cards, 'new', now).length, 2);
-  assert.equal(filterDictionaryCards(cards, 'learning', now).map((card) => card.hanzi).join(), '好');
+  assert.equal(filterDictionaryCards(cards, 'new', now).length, 0);
+  assert.equal(filterDictionaryCards(cards, 'learning', now).map((card) => card.hanzi).sort().join(), '你,谢谢你');
+  assert.equal(filterDictionaryCards(cards, 'reinforcing', now).map((card) => card.hanzi).join(), '好');
   assert.equal(filterDictionaryCards(cards, 'mastered', now).map((card) => card.hanzi).join(), '我');
   assert.equal(filterDictionaryCards(cards, 'favorites', now).map((card) => card.hanzi).join(), '好');
   assert.equal(filterDictionaryCards(cards, 'custom', now).map((card) => card.hanzi).join(), '谢谢你');

@@ -172,7 +172,7 @@ function stepBody(session) {
       <div class="summary">
         ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
         <p class="eyebrow">получилось</p>
-        <h2>Первое слово уже выучено!</h2>
+        <h2>Ты познакомился с первым словом</h2>
         <p class="lede">${FIRST_WORD.hanzi} · ${FIRST_WORD.pinyin} — ${FIRST_WORD.translation}. Это слово поедет с тобой в первый урок.</p>
       </div>`;
   }
@@ -193,7 +193,7 @@ function stepBody(session) {
         ${mascotImg('support', 'mascot-figure', 'Лаоша поддерживает')}
         <div>
           <div class="feedback-head">${icon('alert')}<strong>Почти получилось</strong></div>
-          <p>${FIRST_WORD.hanzi} значит «Привет». Послушайте ещё раз и выберите верный ответ.</p>
+          <p>${FIRST_WORD.hanzi} значит «Привет». Послушай ещё раз и выбери верный ответ.</p>
         </div>
       </div>
       <button class="primary" type="button" data-word-retry style="margin-top:12px">Попробовать ещё раз</button>` : ''}`;

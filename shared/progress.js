@@ -5,7 +5,7 @@ export const TEA_GOALS = {
 };
 
 export const SEALS = [
-  { id: 'first-sip', title: 'Первый глоток', hint: 'Пройдите первый урок', glyph: '茶' },
+  { id: 'first-sip', title: 'Первый глоток', hint: 'Пройди первый урок', glyph: '茶' },
   { id: 'tone-master', title: 'Мастер тонов', hint: 'Зачёт по уроку 1', glyph: '声' },
   { id: 'chars-25', title: 'Первые 25 иероглифов', hint: '25 знаков в колоде', glyph: '字' },
   { id: 'words-50', title: 'Первые 50 слов', hint: '50 слов в колоде', glyph: '词' },
@@ -67,7 +67,7 @@ export function dailyPlan(daily = emptyDaily(), challenge = null) {
       title: 'Карточки',
       detail: `${tea.cards}/${tea.cardsGoal}`,
       done: tea.cards >= tea.cardsGoal,
-      hint: 'Повторите слова из колоды.',
+      hint: 'Повтори слова из колоды.',
     },
     {
       id: 'writes',
@@ -75,7 +75,7 @@ export function dailyPlan(daily = emptyDaily(), challenge = null) {
       title: 'Прописи',
       detail: `${tea.writes}/${tea.writesGoal}`,
       done: tea.writes >= tea.writesGoal,
-      hint: 'Напишите знаки пальцем.',
+      hint: 'Напиши знаки пальцем.',
     },
     {
       id: 'mini',

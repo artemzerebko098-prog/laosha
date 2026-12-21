@@ -15,7 +15,7 @@ export const GAMES = [
     id: 'lanterns',
     action: 'open-lanterns',
     title: 'Лопай фонарики',
-    blurb: 'Одной рукой лопайте фонарик, который подходит к подсказке.',
+    blurb: 'Одной рукой лопай фонарик, который подходит к подсказке.',
     cover: '/img/game-lanterns.jpg',
     tone: 'lanterns',
   },
@@ -23,7 +23,7 @@ export const GAMES = [
     id: 'mahjong',
     action: 'open-mahjong',
     title: 'Маджонг-блиц',
-    blurb: 'За 60 секунд собирайте пары: иероглиф и перевод или пиньинь.',
+    blurb: 'За 60 секунд собирай пары: иероглиф и перевод или пиньинь.',
     cover: '/img/game-mahjong.jpg',
     tone: 'mahjong',
   },
@@ -51,7 +51,7 @@ export function renderArcadeSummary(state, { esc, replay = 'Сыграть ещ�
     </div>
     <div class="callout">
       <strong>Слова к повторению</strong>
-      <p>${missed.length ? 'Эти слова лучше спокойно повторить в карточках.' : 'Ошибок в этом раунде нет. Можно сыграть ещё или вернуться к плану дня.'}</p>
+      <p>${missed.length ? 'Эти слова лучше повторить в карточках.' : 'Ошибок в этом раунде нет. Можно сыграть ещё или вернуться к плану дня.'}</p>
     </div>
     <div class="stack">
       ${missed.map((item) => `<div class="word"><span class="hanzi-sm">${esc(item.hanzi)}</span><strong>${esc(item.translation || '')}</strong><em>${esc(item.pinyin || '')}</em></div>`).join('')}
@@ -69,12 +69,12 @@ export function renderGamesLobby() {
       ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
       <div>
         <p class="eyebrow">игры</p>
-        <h2>Праздничная аркада</h2>
+        <h2>Игры с Лаошей</h2>
         <p>Три короткие игры на изученных словах. Свободную практику можно включить отдельно.</p>
       </div>
     </section>
     <div class="row arcade-tools">
-      <p class="lede grow">Выберите игру</p>
+      <p class="lede grow">Выбери игру</p>
       <button class="chip mute-btn" type="button" data-action="toggle-mute">${muted ? 'Звук выкл.' : 'Звук вкл.'}</button>
     </div>
     <div class="game-cards">

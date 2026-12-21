@@ -108,8 +108,8 @@ function startQuiz(session, hooks, token, level, opts) {
       hooks.onMistake?.();
       if (status) {
         status.textContent = missCount >= 2
-          ? 'Черта пока другая. Можно повторить спокойно.'
-          : 'Порядок черт важен. Попробуйте ещё раз.';
+          ? 'Черта пока другая. Можно повторить ещё раз.'
+          : 'Порядок черт важен. Попробуй ещё раз.';
       }
       if (level === 'medium' && missCount >= 2 && writer) {
         writer.showOutline();
@@ -130,7 +130,7 @@ function startQuiz(session, hooks, token, level, opts) {
   });
   if (status) {
     status.textContent = level === 'memory'
-      ? 'Сетка пустая: напишите знак по памяти.'
+      ? 'Сетка пустая: напиши знак по памяти.'
       : level === 'medium'
         ? 'Есть бледный контур. Подсказка появится после пары ошибок.'
         : 'Бледный контур и подсказка следующей черты.';
@@ -195,7 +195,7 @@ export async function mountHandwriting(session, hooks) {
 export async function animateCurrentStrokes(session) {
   if (!writer) return;
   const status = document.getElementById('write-status');
-  if (status) status.textContent = 'Смотрите порядок черт.';
+  if (status) status.textContent = 'Смотри порядок черт.';
   try {
     writer.showCharacter({ duration: 0 });
     await writer.animateCharacter();
@@ -230,7 +230,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
   if (!session.items.length) {
     return `
       <button class="back-link" type="button" data-action="go-practice">← К практике</button>
-      <p class="empty">Пока нет изученных иероглифов для прописей. Пройдите урок 1 или включите свободную практику.</p>
+      <p class="empty">Пока нет знакомых иероглифов для прописей. Пройди урок 1 или включи свободную практику.</p>
       <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (session.done) {
@@ -240,7 +240,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
         ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
         <p class="eyebrow">прописи</p>
         <h2>Знаки написаны</h2>
-        <p class="lede">Лаоша доволен спокойным темпом. Можно пройти ещё круг или вернуться к плану дня.</p>
+        <p class="lede">Лаоша доволен. Можно пройти ещё круг или вернуться к плану дня.</p>
       </div>
       <div class="stack" style="margin-top:16px">
         <button class="primary" type="button" data-action="start-write">Ещё прописи</button>

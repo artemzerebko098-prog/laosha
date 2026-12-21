@@ -54,3 +54,25 @@ export function signInitData(fields, botToken) {
   params.set('hash', hash);
   return params.toString();
 }
+
+export function anonymizeTelegramId(telegramId, botToken = '') {
+  const raw = String(telegramId ?? '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('anon_')) return raw;
+  const salt = botToken
+    ? crypto.createHash('sha256').update(`laosha-tg-salt:${botToken}`).digest('hex')
+    : 'laosha-tg-dev-salt';
+  const digest = crypto.createHash('sha256').update(`${salt}:${raw}`).digest('hex');
+  return `anon_${digest}`;
+}
+
+export function anonymizeEmail(email, botToken = '') {
+  const raw = String(email ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw.startsWith('anon_email_')) return raw;
+  const salt = botToken
+    ? crypto.createHash('sha256').update(`laosha-email-salt:${botToken}`).digest('hex')
+    : 'laosha-email-dev-salt';
+  const digest = crypto.createHash('sha256').update(`${salt}:${raw}`).digest('hex');
+  return `anon_email_${digest}`;
+}

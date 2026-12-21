@@ -153,8 +153,9 @@ test('daily mini-round ignores lesson completion and knowledge splits new vs due
     { repetitions: 1, intervalDays: 1, dueAt: '2099-01-01' },
     { repetitions: 3, intervalDays: 8, dueAt: '2099-01-01' },
   ], Date.parse('2026-12-21'));
-  assert.equal(knowledge.new, 1);
+  assert.equal(knowledge.new, 0);
   assert.equal(knowledge.learning, 1);
+  assert.equal(knowledge.reinforcing, 1);
   assert.equal(knowledge.mastered, 1);
   assert.equal(knowledge.due, 1);
 });
@@ -189,7 +190,8 @@ test('lesson open state, quiz scoring and lesson quiz do not fill daily quiz cou
     assert.equal(passed.data.stats.daily.lessons, 1);
     assert.equal(passed.data.stats.daily.quizzes, 0);
     assert.equal(passed.data.stats.tea.mini, 0);
-    assert.equal(passed.data.stats.knowledge.new, 9);
+    assert.equal(passed.data.stats.knowledge.learning, 9);
+    assert.equal(passed.data.stats.knowledge.mastered, 0);
 
     const after = await call(port, '/api/lessons', { token });
     assert.equal(after.data.lessons[0].completed, true);

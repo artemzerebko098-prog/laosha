@@ -14,15 +14,15 @@ import {
 import { DICTIONARY_FILTERS, filterDictionaryCards } from '/shared/dictionary-filters.js';
 import {
   createLessonFlow,
+  currentLessonStep,
+  errorKindLabel,
   groupLessonsByChapter,
-  introSentences,
   lessonProgressRatio,
   lessonVisualState,
-  listenItems,
-  nextLessonStage,
+  metWordsPhrase,
+  nextLessonStep,
   quickCheckForLesson,
   toneCurvePath,
-  vocabPages,
 } from '/shared/lesson-flow.js';
 import { cardsForGameSource, GAME_MODES, GAME_SOURCES, gameModeById } from '/shared/games-setup.js';
 import {
@@ -99,6 +99,7 @@ const state = {
   theme: readTheme(),
   combo: 0,
   practiceScope: localStorage.getItem('laosha.practiceScope') || 'studied',
+  errorPick: null,
 };
 
 const SUB = {
@@ -125,23 +126,23 @@ const SUB = {
 const FAQ = [
   {
     q: 'Как работает интервальное повторение?',
-    a: 'После карточки вы ставите оценку. «Снова» вернёт слово примерно через 10 минут. «Трудно» на новой карточке вернёт её через 12 часов, «Хорошо» — через день, «Легко» — через четыре дня. Чем спокойнее вспоминается слово, тем реже оно появляется.',
+    a: 'После карточки ты ставишь оценку. «Снова» вернёт слово примерно через 10 минут. «Трудно» на новой карточке вернёт её через 12 часов, «Хорошо» — через день, «Легко» — через четыре дня. Чем легче вспоминается слово, тем реже оно появляется.',
   },
   {
     q: 'Как перевернуть карточку и спрятать пиньинь?',
-    a: 'Нажмите на карточку, чтобы увидеть перевод. Переключатель «Иероглиф + пиньинь» или «Только иероглиф» меняет лицевую сторону. Выбор запоминается.',
+    a: 'Нажми на карточку, чтобы увидеть перевод. Переключатель «Иероглиф + пиньинь» или «Только иероглиф» меняет лицевую сторону. Выбор запоминается.',
   },
   {
     q: 'Почему нет звука или голос странный?',
-    a: 'Лаоша читает слова голосом браузера. Включите звук, снимите беззвучный режим и при необходимости поставьте китайский голос: на iPhone это Ting-Ting или Meijia. Кнопка 0.65× читает медленнее.',
+    a: 'Лаоша читает слова голосом браузера. Включи звук, сними беззвучный режим и при необходимости поставь китайский голос: на iPhone это Ting-Ting или Meijia. Кнопка 0.65× читает медленнее.',
   },
   {
     q: 'Можно ли добавить слово без тонов?',
-    a: 'Да. Во вкладке «Практика» откройте «Мой словарь», нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
+    a: 'Да. Во вкладке «Практика» открой «Мой словарь», нажми «Добавить» и набери ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
   },
   {
     q: 'Как синхронизировать колоду?',
-    a: 'Гостевой прогресс живёт, пока вы не очистите данные браузера. Чтобы открыть ту же колоду на другом устройстве, создайте вход по почте в профиле. В Telegram вход происходит сам.',
+    a: 'Гостевой прогресс живёт, пока не очистишь данные браузера. Чтобы открыть ту же колоду на другом устройстве, создай аккаунт по почте в профиле. В Telegram вход происходит сам.',
   },
 ];
 
@@ -266,16 +267,33 @@ async function reportActivity(kind, extra = {}) {
 }
 
 async function reportError(item, source) {
-  if (!item?.hanzi) return;
+  const hanzi = item?.hanzi || item?.zh || '';
+  const questionId = item?.questionId || '';
+  if (!hanzi && !questionId) return;
+  const translation = item.translation || item.ru || item.explanation || '';
   try {
     const data = await api('/api/errors', {
       method: 'POST',
       body: {
-        hanzi: item.hanzi,
+        hanzi,
         pinyin: item.pinyin || item.py || '',
-        translation: item.translation || item.ru || '',
-        dictId: item.dictId || item.id || null,
+        translation,
+        dictId: item.dictId || null,
         source,
+        kind: item.kind || (questionId ? 'quiz' : (source === 'sentence' ? 'sentence' : 'word')),
+        questionId,
+        lessonId: item.lessonId || '',
+        prompt: item.prompt || item.q || '',
+        explanation: item.explanation || '',
+        payload: item.payload || {
+          q: item.prompt || item.q || (hanzi ? `Что значит ${hanzi}?` : ''),
+          options: item.options || [],
+          correct: item.correct || translation,
+          explanation: item.explanation || '',
+          audioSamples: item.audioSamples || (hanzi ? [hanzi] : []),
+          taughtInStep: item.taughtInStep || '',
+          kind: item.kind || '',
+        },
       },
     });
     if (data.cards) state.cards = data.cards;
@@ -539,7 +557,7 @@ function renderToday() {
         <h2>${esc(model.stateId === 2 ? model.copy.title : greeting())}</h2>
         <p class="lede">${model.stateId === 3
           ? `${stats.streak || 0} ${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд · осталось около ${model.remaining} мин`
-          : 'Закрепим слова первого урока спокойным маршрутом.'}</p>
+          : 'Давай закрепим новые слова.'}</p>
       </div>
     </section>
     ${routeButtons(model.route)}
@@ -553,9 +571,12 @@ function practiceCountLabel(kind) {
   if (kind === 'cards') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} в колоде`;
   if (kind === 'dict') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} в словаре`;
   if (kind === 'write') return `${chars} ${plural(chars, 'доступный знак', 'доступных знака', 'доступных знаков')}`;
-  if (kind === 'builder') return state.cards.length ? 'фразы из изученных слов' : 'сначала пройдите урок';
+  if (kind === 'builder') return state.cards.length ? 'Знакомые слова и выражения' : 'сначала пройди урок';
   if (kind === 'quiz') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} для проверки`;
-  if (kind === 'errors') return `${state.errors.length} ${plural(state.errors.length, 'слово', 'слова', 'слов')} на разбор`;
+  if (kind === 'errors') {
+    const n = state.errors.length;
+    return n ? `${n} ${plural(n, 'ошибка', 'ошибки', 'ошибок')} на разбор` : 'Пока нет ошибок на разбор';
+  }
   return '';
 }
 
@@ -565,18 +586,18 @@ function renderPractice() {
     { action: 'start-review', icon: 'repeat', title: 'Повторение', text: 'Слова, которые пора освежить в памяти.', count: practiceCountLabel('review') },
     { action: 'start-flashcards', icon: 'cards', title: 'Карточки', text: 'Свободная тренировка всей колоды.', count: practiceCountLabel('cards') },
     { action: 'open-words', icon: 'book', title: 'Мой словарь', text: 'Поиск, добавление и правка своих слов.', count: practiceCountLabel('dict') },
-    { action: 'start-write', icon: 'pen', title: 'Прописи', text: 'Пишите иероглиф черта за чертой.', count: practiceCountLabel('write') },
+    { action: 'start-write', icon: 'pen', title: 'Прописи', text: 'Пиши иероглиф черта за чертой.', count: practiceCountLabel('write') },
     { action: 'start-builder', icon: 'puzzle', title: 'Сборка предложений', text: 'Грамматика и порядок слов в живых фразах.', count: practiceCountLabel('builder') },
     { action: 'start-quiz', icon: 'bolt', title: 'Быстрый тест', text: 'Короткая проверка, что уже держится в памяти.', count: practiceCountLabel('quiz') },
-    { action: 'start-errors', icon: 'wrench', title: 'Работа над ошибками', text: 'Точечная тренировка слов, которые недавно не получились.', count: practiceCountLabel('errors') },
+    { action: 'start-errors', icon: 'wrench', title: 'Работа над ошибками', text: 'Слова, тоны, произношение, грамматика и вопросы из зачётов.', count: practiceCountLabel('errors') },
   ];
   return `
     <section class="practice-hero">
       ${mascotImg('write', 'mascot-figure', 'Лаоша пишет иероглиф')}
       <div>
         <p class="eyebrow">практика</p>
-        <h2>Инструменты на каждый день</h2>
-        <p class="lede">Здесь живут повторение, словарь и спокойные тренажёры. План дня остаётся на экране «Сегодня».</p>
+        <h2>Практика</h2>
+        <p class="lede">Выбери, что хочешь потренировать</p>
       </div>
     </section>
     <div class="practice-cards">
@@ -629,7 +650,7 @@ function renderReview() {
       <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
       <div class="summary">
         <p class="eyebrow">сессия закончена</p>
-        <h2>${session?.reviewed ? 'Хорошая работа' : 'Колода спокойна'}</h2>
+        <h2>${session?.reviewed ? 'Хорошая работа' : 'Пока нечего повторять'}</h2>
         <p class="lede">${session?.reviewed ? `Повторено ${session.reviewed} ${plural(session.reviewed, 'карточка', 'карточки', 'карточек')}. Следующий срок уже записан.` : 'Сейчас нет карточек к повторению.'}</p>
       </div>
       <div class="stack" style="margin-top:18px">
@@ -709,7 +730,7 @@ function renderQuiz() {
         ${mascotImg(pct >= 70 ? 'happy' : 'support', 'mascot-figure', pct >= 70 ? 'Лаоша радуется' : 'Лаоша поддерживает')}
         <p class="eyebrow">квиз закончен</p>
         <h2>${quiz.score} из ${quiz.questions.length}</h2>
-        <p class="lede">${pct >= 70 ? 'Хороший результат. Ошибки можно спокойно повторить карточками.' : 'Ничего страшного. Сложные слова лучше вернуть в карточки.'}</p>
+        <p class="lede">${pct >= 70 ? 'Хороший результат. Ошибки можно разобрать в практике.' : 'Ничего страшного. Сложные слова лучше вернуть в карточки.'}</p>
       </div>
       <div class="stack" style="margin-top:16px">
         ${quiz.misses.map((item) => `<div class="word"><span class="hanzi-sm">${esc(item.hanzi)}</span><strong>${esc(item.translation)}</strong><em>${esc(item.pinyin)}</em></div>`).join('') || '<p class="empty">Ошибок нет.</p>'}
@@ -773,7 +794,7 @@ function renderBuilder() {
     </div>
     <p class="sentence-ru">${esc(b.sentence.ru)}</p>
     <div class="slots" id="slots">
-      ${b.placed.length ? b.placed.map((tile) => `<button class="slot" type="button" data-unplace="${esc(tile.uid)}"><span>${esc(tile.zh)}</span>${b.hint ? `<small>${esc(tile.py)}</small>` : ''}</button>`).join('') : '<span class="muted">Нажимайте плитки ниже</span>'}
+      ${b.placed.length ? b.placed.map((tile) => `<button class="slot" type="button" data-unplace="${esc(tile.uid)}"><span>${esc(tile.zh)}</span>${b.hint ? `<small>${esc(tile.py)}</small>` : ''}</button>`).join('') : '<span class="muted">Нажимай плитки ниже</span>'}
     </div>
     <div class="tiles">
       ${b.pool.map((tile) => `<button class="tile" type="button" data-place="${esc(tile.uid)}"><span>${esc(tile.zh)}</span>${b.hint ? `<small>${esc(tile.py)}</small>` : ''}</button>`).join('')}
@@ -790,11 +811,29 @@ function renderBuilder() {
     ${b.result ? `<p class="explain ${b.ok ? 'ok' : 'bad'}">${esc(b.result)}</p>` : ''}`;
 }
 
+function unopenedCourseWords() {
+  const owned = new Set(state.cards.map((card) => card.dictId).filter(Boolean));
+  const courseIds = new Set((state.lessons || []).flatMap((lesson) => lesson.vocab || []));
+  return (state.dictionary || []).filter((word) => courseIds.has(word.id) && !owned.has(word.id));
+}
+
 function filteredWords() {
   const raw = state.wordQuery.trim();
   const q = raw.toLowerCase();
   const plain = plainPinyin(raw);
-  return filterDictionaryCards(state.cards, state.wordFilter).filter((card) => {
+  const source = state.wordFilter === 'new'
+    ? unopenedCourseWords().map((word) => ({
+      id: `new-${word.id}`,
+      hanzi: word.hanzi,
+      translation: word.ru,
+      pinyin: word.pinyin,
+      dictId: word.id,
+      repetitions: 0,
+      favorite: false,
+      fresh: true,
+    }))
+    : filterDictionaryCards(state.cards, state.wordFilter);
+  return source.filter((card) => {
     if (!q) return true;
     if (card.hanzi.includes(raw)) return true;
     if (card.translation.toLowerCase().includes(q)) return true;
@@ -804,12 +843,12 @@ function filteredWords() {
 }
 
 function wordRows(cards) {
-  if (!cards.length) return '<p class="empty">Здесь пока пусто. Добавьте слово или возьмите его из урока.</p>';
+  if (!cards.length) return '<p class="empty">Здесь пока пусто. Добавь слово или возьми его из урока.</p>';
   return cards.map((card) => `
-    <button class="word" type="button" data-word-detail="${esc(card.id)}">
+    <button class="word" type="button" ${card.fresh ? 'disabled' : `data-word-detail="${esc(card.id)}"`}>
       <span class="hanzi-sm">${esc(card.hanzi)}</span>
       <strong>${esc(card.translation)}</strong>
-      <em>${esc(card.pinyin)}${card.favorite ? ' · избранное' : ''}${isDue(card) ? ' · к повторению' : ''}</em>
+      <em>${esc(card.pinyin)}${card.fresh ? ' · новое, ещё не открывал' : ''}${card.favorite ? ' · избранное' : ''}${!card.fresh && isDue(card) ? ' · к повторению' : ''}</em>
     </button>`).join('');
 }
 
@@ -822,7 +861,7 @@ function renderWords() {
       <h2 class="grow">Мой словарь</h2>
       <button class="ghost" type="button" data-action="add-word">Добавить</button>
     </div>
-    <p class="lede">Ищите по иероглифу, пиньиню или переводу. Новое слово можно набрать без тонов.</p>
+    <p class="lede">Ищи по иероглифу, пиньиню или переводу. Новое слово можно набрать без тонов.</p>
     <input class="search" id="word-search" value="${esc(state.wordQuery)}" placeholder="你好, nihao или привет" autocomplete="off">
     <div class="filters dict-filters">
       ${DICTIONARY_FILTERS.map((item) => `<button class="chip ${state.wordFilter === item.id ? 'on' : ''}" type="button" data-filter="${item.id}">${esc(item.label)}</button>`).join('')}
@@ -838,7 +877,7 @@ function renderLessons() {
     <section class="route-head">
       <p class="eyebrow">уроки</p>
       <h2>Маршрут курса</h2>
-      <p class="lede">Четыре спокойные главы. Пройдено ${done} из ${state.lessons.length}.</p>
+      <p class="lede">Четыре главы. Пройдено ${done} из ${state.lessons.length}.</p>
     </section>
     ${chapters.map((chapter) => `
       <section class="chapter-block">
@@ -930,44 +969,75 @@ function cheatSheetHtml(lesson) {
     </div>`;
 }
 
+function listenCardsHtml(items = []) {
+  return `<div class="listen-grid">${items.map((item) => {
+    const tone = item.kind === 'tone' ? toneNumber(item.py) : null;
+    return `
+      <article class="listen-card">
+        ${tone != null ? toneCurveSvg(tone) : ''}
+        <div class="hanzi small">${esc(item.zh)}</div>
+        <div>${pyHtml(item.py)}</div>
+        <p class="meta">${esc(item.ru || item.contour || '')}</p>
+        ${item.hint ? `<p class="meta">${esc(item.hint)}</p>` : ''}
+        <button class="chip speak-chip" type="button" data-speak-text="${esc(item.zh)}">${icon('speaker')} Слушать</button>
+      </article>`;
+  }).join('')}</div>`;
+}
+
 function renderLesson() {
   const lesson = state.lesson;
   if (!lesson) return '<p class="empty">Открываю урок…</p>';
-  if (!state.lessonFlow || state.lessonFlow.lessonId !== lesson.id) state.lessonFlow = createLessonFlow(lesson);
+  if (!state.lessonFlow || state.lessonFlow.lessonId !== lesson.id) {
+    state.lessonFlow = createLessonFlow(lesson, lesson.stepIndex || 0);
+  }
   const flow = state.lessonFlow;
-  const check = quickCheckForLesson(lesson);
+  const { steps, index, step, readyForQuiz } = currentLessonStep(lesson, flow);
+  const check = quickCheckForLesson(lesson, step);
   let body = '';
-  if (flow.stage === 'intro') {
+  if (flow.stage === 'complete') {
+    const quiz = state.lessonQuiz;
+    const wordCount = lesson.vocabWords?.length || lesson.vocab?.length || 0;
+    body = `
+      <div class="summary">
+        ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
+        <p class="eyebrow">урок завершён</p>
+        <h2>${esc(lesson.title)}</h2>
+        <p class="lede">${esc(metWordsPhrase(wordCount))}. Зачёт: ${quiz?.score ?? lesson.quizScore ?? '—'} из ${quiz?.questions?.length ?? lesson.quizTotal ?? lesson.quiz?.length ?? '—'}.</p>
+      </div>
+      <div class="stack">
+        ${(quiz?.missIds || []).length ? `<p class="lede">Ошибки к повторению: ${quiz.missIds.length}. Их можно сразу разобрать в практике.</p>
+          <button class="primary" type="button" data-action="start-errors">Разобрать ошибки</button>` : '<p class="lede">Ошибок для разбора нет.</p>'}
+        <button class="${(quiz?.missIds || []).length ? 'ghost' : 'primary'}" type="button" data-action="start-review">Закрепить знания</button>
+        <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
+      </div>`;
+  } else if (readyForQuiz || flow.stage === 'quiz') {
+    body = `
+      <p class="eyebrow">зачёт</p>
+      <h3>Проверим то, что было в обязательных шагах</h3>
+      <p class="lede">Шпаргалка остаётся под рукой, но вопросы зачёта идут только по пройденным шагам.</p>
+      <button class="primary" type="button" data-action="start-lesson-quiz">Пройти зачёт</button>`;
+  } else if (step?.kind === 'explain') {
     body = `
       <div class="lesson-intro">
         ${mascotImg('teach', 'mascot-figure', 'Лаоша объясняет урок')}
         <div>
-          <p class="eyebrow">коротко о главном</p>
-          ${introSentences(lesson).map((text) => `<p class="lead">${esc(text)}</p>`).join('')}
+          <p class="eyebrow">${esc(step.kicker || 'коротко о главном')}</p>
+          <h3>${esc(step.title || '')}</h3>
+          ${(step.paragraphs || []).map((text) => `<p class="lead">${esc(text)}</p>`).join('')}
         </div>
       </div>
-      <button class="primary" type="button" data-action="lesson-next">Слушать примеры</button>`;
-  } else if (flow.stage === 'listen') {
-    const items = listenItems(lesson);
+      ${step.samples?.length ? listenCardsHtml(step.samples) : ''}
+      <button class="primary" type="button" data-action="lesson-next">Дальше</button>`;
+  } else if (step?.kind === 'listen') {
     body = `
-      <p class="eyebrow">слушай и повторяй</p>
-      <div class="listen-grid">
-        ${items.map((item) => {
-          const tone = item.kind === 'tone' ? toneNumber(item.py) : null;
-          return `
-            <article class="listen-card">
-              ${tone != null ? toneCurveSvg(tone) : ''}
-              <div class="hanzi small">${esc(item.zh)}</div>
-              <div>${pyHtml(item.py)}</div>
-              <p class="meta">${esc(item.ru || item.contour || '')}</p>
-              <button class="chip speak-chip" type="button" data-speak-text="${esc(item.zh)}">${icon('speaker')} Слушать</button>
-            </article>`;
-        }).join('')}
-      </div>
-      <button class="primary" type="button" data-action="lesson-next">Проверить себя</button>`;
-  } else if (flow.stage === 'check') {
+      <p class="eyebrow">${esc(step.kicker || 'слушай и повторяй')}</p>
+      <h3>${esc(step.title || '')}</h3>
+      ${(step.paragraphs || []).map((text) => `<p class="lede">${esc(text)}</p>`).join('')}
+      ${listenCardsHtml(step.items || [])}
+      <button class="primary" type="button" data-action="lesson-next">Дальше</button>`;
+  } else if (step?.kind === 'check') {
     body = `
-      <p class="eyebrow">быстрая проверка</p>
+      <p class="eyebrow">${esc(step.kicker || 'быстрая проверка')}</p>
       <h3>${esc(check.q)}</h3>
       <div class="stack" style="margin-top:12px">
         ${check.options.map((option) => {
@@ -981,12 +1051,11 @@ function renderLesson() {
         }).join('')}
       </div>
       ${flow.checkPicked != null ? feedbackCard(flow.checkOk, check.explanation || '') : ''}
-      ${flow.checkPicked != null ? '<button class="primary" type="button" data-action="lesson-next">К словам урока</button>' : ''}`;
-  } else if (flow.stage === 'vocab') {
-    const pages = vocabPages(lesson.vocabWords || []);
-    const page = pages[flow.vocabPage] || [];
+      ${flow.checkPicked != null ? '<button class="primary" type="button" data-action="lesson-next">Дальше</button>' : ''}`;
+  } else if (step?.kind === 'vocab') {
+    const page = step.page || [];
     body = `
-      <p class="eyebrow">слова · ${flow.vocabPage + 1} из ${pages.length}</p>
+      <p class="eyebrow">слова · ${(step.pageIndex || 0) + 1} из ${step.pageCount || 1}</p>
       <div class="vocab-grid">
         ${page.map((word) => `
           <div class="audio-row">
@@ -995,21 +1064,7 @@ function renderLesson() {
             <button class="icon-btn" type="button" data-speak-text="${esc(word.hanzi)}" aria-label="Прослушать"><svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg></button>
           </div>`).join('')}
       </div>
-      <button class="primary" type="button" data-action="lesson-next">${flow.vocabPage + 1 < pages.length ? 'Ещё слова' : 'Перейти к зачёту'}</button>`;
-  } else if (flow.stage === 'complete') {
-    const quiz = state.lessonQuiz;
-    body = `
-      <div class="summary">
-        ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
-        <p class="eyebrow">урок завершён</p>
-        <h2>${esc(lesson.title)}</h2>
-        <p class="lede">Выучено слов: ${lesson.vocabWords?.length || lesson.vocab?.length || 0}. Зачёт: ${quiz?.score ?? lesson.quizScore ?? '—'} из ${quiz?.questions?.length ?? lesson.quizTotal ?? lesson.quiz?.length ?? '—'}.</p>
-      </div>
-      <div class="stack">
-        ${(quiz?.missIds || []).length ? `<p class="lede">Ошибки к повторению: ${quiz.missIds.length}</p>` : '<p class="lede">Ошибок для разбора нет.</p>'}
-        <button class="primary" type="button" data-action="start-review">Закрепить знания</button>
-        <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
-      </div>`;
+      <button class="primary" type="button" data-action="lesson-next">${index + 1 < steps.length ? 'Дальше' : 'Перейти к зачёту'}</button>`;
   } else {
     body = `<button class="primary" type="button" data-action="start-lesson-quiz">Пройти зачёт</button>`;
   }
@@ -1034,7 +1089,7 @@ function renderFaq() {
     <button class="back-link" type="button" data-action="go-profile">← К профилю</button>
     <p class="eyebrow">справка</p>
     <h2>Частые вопросы</h2>
-    <p class="lede">Коротко о карточках, звуке и синхронизации. Если ответа нет, напишите Лаоше.</p>
+    <p class="lede">Коротко о карточках, звуке и синхронизации. Если ответа нет, напиши Лаоше.</p>
     <div class="faq-list">
       ${FAQ.map((item) => `
         <details class="faq-item">
@@ -1044,8 +1099,8 @@ function renderFaq() {
     </div>
     <div class="contact-card">
       <p class="eyebrow">контакты и обратная связь</p>
-      <h3>Напишите нам</h3>
-      <p class="lede">Если ответа нет в справке, напишите на почту или в Telegram.</p>
+      <h3>Напиши нам</h3>
+      <p class="lede">Если ответа нет в справке, напиши на почту или в Telegram.</p>
       <div class="stack" style="margin-top:12px">
         <a class="primary" href="mailto:${esc(mail)}" style="display:grid;place-items:center;text-decoration:none">Написать на ${esc(mail)}</a>
         <a class="ghost" href="${esc(CONTACTS.telegramUrl)}" target="_blank" rel="noopener noreferrer" style="display:grid;place-items:center;text-decoration:none">Telegram @${esc(telegram)}</a>
@@ -1094,8 +1149,10 @@ function renderProfile() {
       <p class="eyebrow">мои результаты</p>
       <div class="stats">
         <div class="stat"><b>${stats.streak || 0}</b><span>${plural(stats.streak || 0, 'день', 'дня', 'дней')} серии</span></div>
-        <div class="stat"><b>${stats.cards || 0}</b><span>изучено слов</span></div>
-        <div class="stat"><b>${stats.learned || 0}</b><span>выучено слов</span></div>
+        <div class="stat"><b>${stats.knowledge?.new || 0}</b><span>новые</span></div>
+        <div class="stat"><b>${stats.knowledge?.learning || 0}</b><span>изучаю</span></div>
+        <div class="stat"><b>${stats.knowledge?.reinforcing || 0}</b><span>закрепляю</span></div>
+        <div class="stat"><b>${stats.knowledge?.mastered || stats.learned || 0}</b><span>выучено</span></div>
         <div class="stat"><b>${stats.lessonsCompleted || 0}</b><span>${plural(stats.lessonsCompleted || 0, 'урок пройден', 'урока пройдено', 'уроков пройдено')}</span></div>
         <div class="stat"><b>${stats.writesTotal || stats.memoryWrites || 0}</b><span>знаков написано</span></div>
       </div>
@@ -1152,8 +1209,8 @@ function renderProfile() {
       <div class="callout" style="margin-top:12px">
         <strong>Синхронизация</strong>
         <p>${guest
-          ? 'Гостевой прогресс хранится на этом устройстве. Создайте вход, чтобы открыть колоду в другом браузере.'
-          : 'Вы вошли. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
+          ? 'Гостевой прогресс хранится на этом устройстве. Создай аккаунт, чтобы открыть колоду в другом браузере.'
+          : 'Ты вошёл. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
         <p>${inTelegram ? `Telegram${user.telegramUsername ? ` · @${esc(user.telegramUsername)}` : ''}` : 'В Telegram вход происходит сам.'}</p>
       </div>
       <form id="auth-form" class="stack">
@@ -1168,7 +1225,7 @@ function renderProfile() {
 
 function defaultSeals() {
   return [
-    { id: 'first-sip', title: 'Первый глоток', hint: 'Пройдите первый урок', glyph: '茶', unlocked: state.seals.includes('first-sip') },
+    { id: 'first-sip', title: 'Первый глоток', hint: 'Пройди первый урок', glyph: '茶', unlocked: state.seals.includes('first-sip') },
     { id: 'tone-master', title: 'Мастер тонов', hint: 'Зачёт по уроку 1', glyph: '声', unlocked: state.seals.includes('tone-master') },
     { id: 'chars-25', title: 'Первые 25 иероглифов', hint: '25 знаков в колоде', glyph: '字', unlocked: state.seals.includes('chars-25') },
     { id: 'words-50', title: 'Первые 50 слов', hint: '50 слов в колоде', glyph: '词', unlocked: state.seals.includes('words-50') },
@@ -1193,8 +1250,8 @@ function renderLessonQuiz() {
         <p class="eyebrow">${quiz.review ? 'разбор ошибок' : 'зачёт урока'}</p>
         <h2>${quiz.score} из ${quiz.questions.length}</h2>
         <p class="lede">${quiz.review
-          ? 'Это повтор только пропущенных вопросов. Чтобы закрыть урок, пройдите полный зачёт.'
-          : (quiz.passed ? 'Урок засчитан. Слова уже можно повторять в колоде.' : 'Пока меньше 75%. Можно спокойно перечитать урок и пройти зачёт ещё раз.')}</p>
+          ? 'Это повтор только пропущенных вопросов. Чтобы закрыть урок, пройди полный зачёт.'
+          : (quiz.passed ? 'Урок засчитан. Слова уже можно повторять в колоде.' : 'Пока меньше 75%. Можно перечитать урок и пройти зачёт ещё раз.')}</p>
       </div>
       <div class="stack" style="margin-top:16px">
         ${missCount ? `<button class="primary" type="button" data-action="review-lesson-misses">Разобрать ошибки (${missCount})</button>` : ''}
@@ -1227,28 +1284,84 @@ function renderLessonQuiz() {
     ${quiz.picked != null ? `<button class="primary" style="margin-top:14px" type="button" data-action="lesson-quiz-next">${quiz.index + 1 === quiz.questions.length ? 'Итог' : 'Дальше'}</button>` : ''}`;
 }
 
+function errorGroups(items = []) {
+  const order = ['word', 'tone', 'pronunciation', 'grammar', 'sentence', 'quiz'];
+  const groups = new Map();
+  for (const item of items) {
+    const kind = order.includes(item.kind) ? item.kind : (item.questionId ? 'quiz' : 'word');
+    if (!groups.has(kind)) groups.set(kind, []);
+    groups.get(kind).push({ ...item, kind });
+  }
+  return order.filter((kind) => groups.has(kind)).map((kind) => ({ kind, label: errorKindLabel(kind), items: groups.get(kind) }));
+}
+
+function errorOptions(item) {
+  const stored = item.payload?.options;
+  if (Array.isArray(stored) && stored.length) {
+    return stored.map((option) => (typeof option === 'object' ? (option.text || option.label || option.value || '') : String(option)));
+  }
+  const correct = item.payload?.correct || item.translation || '';
+  if (!correct) return [];
+  const decoys = [];
+  for (const card of state.cards) {
+    if (card.translation && card.translation !== correct && !decoys.includes(card.translation)) decoys.push(card.translation);
+    if (decoys.length >= 3) break;
+  }
+  for (const extra of ['спасибо', 'пока', 'вода']) {
+    if (decoys.length >= 3) break;
+    if (extra !== correct && !decoys.includes(extra)) decoys.push(extra);
+  }
+  return [correct, ...decoys];
+}
+
 function renderErrors() {
   const items = state.errors;
+  const groups = errorGroups(items);
+  const pick = state.errorPick;
   return `
     <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
     <div class="lesson-intro">
       ${mascotImg('support', 'mascot-figure', 'Лаоша поддерживает')}
       <div>
         <p class="eyebrow">работа над ошибками</p>
-        <h2>${items.length ? `${items.length} ${plural(items.length, 'слово', 'слова', 'слов')}` : 'Очередь пуста'}</h2>
+        <h2>${items.length ? `${items.length} ${plural(items.length, 'ошибка', 'ошибки', 'ошибок')}` : 'Очередь пуста'}</h2>
       </div>
     </div>
-    <p class="lede">Сюда попадают промахи из квиза, прописей, сборки фраз и игр. Повторите слово и отметьте, что оно снова на месте.</p>
+    <p class="lede">Сюда попадают слова, тоны, произношение, грамматика, предложения и вопросы из зачётов. Открой ошибку, прочитай объяснение и ответь верно — тогда она закроется.</p>
     <div class="stack" style="margin-top:14px">
-      ${items.map((item) => `
-        <div class="word error-row">
-          <span class="hanzi-sm">${esc(item.hanzi)}</span>
-          <strong>${esc(item.translation)}</strong>
-          <em>${esc(item.pinyin)}</em>
-          <button class="chip" type="button" data-speak-text="${esc(item.hanzi)}">Слушать</button>
-          <button class="chip" type="button" data-resolve-error="${esc(item.hanzi)}">Получилось</button>
-        </div>`).join('') || '<p class="empty">Сейчас ошибок нет.</p>'}
-      ${items.length ? '<button class="primary" type="button" data-action="start-review">Повторить карточки</button>' : ''}
+      ${groups.map((group) => `
+        <section class="error-group">
+          <p class="eyebrow">${esc(group.label)} · ${group.items.length}</p>
+          ${group.items.map((item) => {
+            const options = errorOptions(item);
+            const prompt = item.prompt || item.payload?.q || (item.hanzi ? `Что значит ${item.hanzi}?` : 'Разбери ошибку');
+            const speak = (item.payload?.audioSamples || []).find((sample) => /\p{Script=Han}/u.test(String(sample))) || (/\p{Script=Han}/u.test(item.hanzi || '') ? item.hanzi : '');
+            const open = pick?.id === item.id;
+            return `
+              <article class="word error-row">
+                <span class="kind-badge">${esc(group.label)}</span>
+                <strong>${esc(prompt)}</strong>
+                ${item.hanzi && /\p{Script=Han}/u.test(item.hanzi) ? `<span class="hanzi-sm">${esc(item.hanzi)}</span>` : ''}
+                ${item.pinyin ? `<em>${esc(item.pinyin)}</em>` : ''}
+                <p class="meta">${esc(item.explanation || item.translation || '')}</p>
+                <div class="row">
+                  ${speak ? `<button class="chip" type="button" data-speak-text="${esc(speak)}">Слушать</button>` : ''}
+                  <button class="chip" type="button" data-open-error="${esc(item.id)}">${open ? 'Скрыть' : 'Разобрать'}</button>
+                </div>
+                ${open ? `<div class="stack" style="margin-top:8px">
+                  ${options.map((option) => {
+                    let cls = 'option';
+                    if (pick?.value) {
+                      const correct = item.payload?.correct || item.translation;
+                      if (option === correct) cls += ' correct';
+                      else if (option === pick.value && !pick.ok) cls += ' wrong';
+                    }
+                    return `<button class="${cls}" type="button" data-error-option="${esc(option)}" data-error-id="${esc(item.id)}">${esc(option)}</button>`;
+                  }).join('') || '<p class="empty">Для этой ошибки нет вариантов. Повтори слово в карточках.</p>'}
+                </div>` : ''}
+              </article>`;
+          }).join('')}
+        </section>`).join('') || '<p class="empty">Сейчас ошибок нет.</p>'}
     </div>`;
 }
 
@@ -1499,7 +1612,7 @@ function gameCards() {
 function openGameSetup(gameId) {
   state.gameSetup.gameId = gameId;
   openSheet('Перед стартом', `
-    <p class="lede">Выберите слова и темп раунда.</p>
+    <p class="lede">Выбери слова и темп раунда.</p>
     <p class="meta">Источник слов</p>
     <div class="stack">
       ${GAME_SOURCES.map((item) => `<button class="option ${state.gameSetup.source === item.id ? 'correct' : ''}" type="button" data-game-source="${item.id}">${esc(item.label)}</button>`).join('')}
@@ -1577,7 +1690,7 @@ function bindProfile() {
       });
       saveToken(data.token);
       await refreshAll();
-      toast(mode === 'register' ? 'Аккаунт создан. Колода сохранена.' : 'Вы вошли. Колода синхронизирована.');
+      toast(mode === 'register' ? 'Аккаунт создан. Колода сохранена.' : 'Ты вошёл. Колода синхронизирована.');
       render();
     } catch (error) {
       toast(error.message);
@@ -1627,7 +1740,7 @@ function exampleSheet(card) {
 function notesSheet(card) {
   openSheet('Заметка', `
     <p class="lede">Заметка сохранится в профиле и откроется на другом устройстве.</p>
-    <div class="field"><label for="note-text">Ваш комментарий</label><textarea id="note-text">${esc(card.notes || '')}</textarea></div>
+    <div class="field"><label for="note-text">Твой комментарий</label><textarea id="note-text">${esc(card.notes || '')}</textarea></div>
     <button class="primary" type="button" id="save-note">Сохранить</button>
   `, (root) => {
     root.querySelector('#save-note').addEventListener('click', async () => {
@@ -1733,7 +1846,7 @@ function wordDetailSheet(card) {
 
 function wordSheet(card = null) {
   openSheet(card ? 'Слово' : 'Новое слово', `
-    <p class="lede">${card ? 'Можно поправить иероглиф, пиньинь, перевод и примеры.' : 'Напишите пиньинь без тонов — Лаоша подскажет варианты. Например: ma, nihao, xie xie или ni3 hao3.'}</p>
+    <p class="lede">${card ? 'Можно поправить иероглиф, пиньинь, перевод и примеры.' : 'Напиши пиньинь без тонов — Лаоша подскажет варианты. Например: ma, nihao, xie xie или ni3 hao3.'}</p>
     ${card ? '' : `
       <div class="field"><label for="pinyin-query">Пиньинь, цифры тонов или иероглиф</label><input id="pinyin-query" autocomplete="off" placeholder="ma"></div>
       <div class="preview-py" id="py-preview"></div>
@@ -1841,7 +1954,7 @@ async function play(text, rate, button) {
   button?.classList.remove('speaking');
   const hint = voiceHint(result);
   if (hint) toast(hint);
-  else if (!result.ok) toast('Не удалось прочитать. Проверьте звук и попробуйте ещё раз.');
+  else if (!result.ok) toast('Не удалось прочитать. Проверь звук и попробуй ещё раз.');
 }
 
 function startReview(queueCards) {
@@ -2110,7 +2223,7 @@ function checkSentence() {
   if (!b) return;
   if (b.pool.length) {
     b.ok = false;
-    b.result = 'Сначала соберите все плитки.';
+    b.result = 'Сначала собери все плитки.';
     render();
     return;
   }
@@ -2266,6 +2379,29 @@ view.addEventListener('click', async (event) => {
       quiz.missIds = [...new Set([...(quiz.missIds || []), question.id])];
       bumpCombo(false);
       haptic('error');
+      const sample = (question.audioSamples || []).find((item) => /\p{Script=Han}/u.test(String(item))) || '';
+      reportError({
+        hanzi: sample,
+        translation: question.explanation || '',
+        questionId: question.id,
+        lessonId: state.lesson?.id,
+        prompt: question.q,
+        explanation: question.explanation || '',
+        kind: question.kind || 'quiz',
+        correct: question.correct,
+        options: question.options,
+        audioSamples: question.audioSamples || [],
+        taughtInStep: question.taughtInStep || '',
+        payload: {
+          q: question.q,
+          options: question.options || [],
+          correct: question.correct || '',
+          explanation: question.explanation || '',
+          audioSamples: question.audioSamples || [],
+          taughtInStep: question.taughtInStep || '',
+          kind: question.kind || 'quiz',
+        },
+      }, 'lesson-quiz');
     }
     render();
     return;
@@ -2316,10 +2452,28 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
-  if (target.dataset.resolveError) {
+  if (target.dataset.openError) {
+    state.errorPick = state.errorPick?.id === target.dataset.openError ? null : { id: target.dataset.openError, value: '', ok: false };
+    render();
+    return;
+  }
+  if (target.dataset.errorOption) {
+    const errorId = target.dataset.errorId;
+    const picked = target.dataset.errorOption;
+    const item = state.errors.find((entry) => entry.id === errorId);
+    state.errorPick = { id: errorId, value: picked, ok: false };
     try {
-      await api('/api/errors/resolve', { method: 'POST', body: { hanzi: target.dataset.resolveError } });
-      state.errors = state.errors.filter((item) => item.hanzi !== target.dataset.resolveError);
+      const data = await api('/api/errors/resolve', { method: 'POST', body: { id: errorId, picked } });
+      if (data.resolved) {
+        state.errors = state.errors.filter((entry) => entry.id !== errorId);
+        state.errorPick = null;
+        if (data.stats) state.stats = data.stats;
+        haptic('success');
+      } else {
+        state.errorPick = { id: errorId, value: picked, ok: false };
+        if (item && data.explanation) item.explanation = data.explanation;
+        haptic('error');
+      }
       render();
     } catch (error) {
       toast(error.message);
@@ -2618,31 +2772,44 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.action === 'lesson-next' && state.lessonFlow && state.lesson) {
-    if (state.lessonFlow.stage === 'vocab' || state.lessonFlow.stage === 'check' || state.lessonFlow.stage === 'listen' || state.lessonFlow.stage === 'intro') {
-      const next = nextLessonStage(state.lessonFlow, state.lesson);
-      state.lessonFlow = next;
-      if (next.stage === 'quiz') {
-        const source = state.lesson.quiz || [];
-        try {
-          await api(`/api/lessons/${state.lesson.id}/progress`, { method: 'POST', body: { opened: true, theoryDone: true } });
-        } catch { /* optional */ }
-        const questions = prepareQuiz(source, { shuffleQuestions: Boolean(state.lesson.completed || state.lesson.theoryDone) });
-        state.lessonQuiz = {
-          questions,
-          original: source,
-          index: 0,
-          picked: null,
-          score: 0,
-          answersById: {},
-          missIds: [],
-          done: false,
-          passed: false,
-          review: false,
-        };
-        state.view = 'lessonQuiz';
+    if (state.lessonFlow.stage === 'complete' || state.lessonFlow.stage === 'quiz') return;
+    const next = nextLessonStep(state.lessonFlow, state.lesson);
+    state.lessonFlow = next;
+    try {
+      await api(`/api/lessons/${state.lesson.id}/progress`, {
+        method: 'POST',
+        body: { opened: true, stepIndex: next.stepIndex, theoryDone: next.stage === 'quiz' },
+      });
+      state.lesson.stepIndex = next.stepIndex;
+      if (next.stage === 'quiz') state.lesson.theoryDone = true;
+      const listItem = state.lessons.find((item) => item.id === state.lesson.id);
+      if (listItem) {
+        listItem.opened = true;
+        listItem.stepIndex = next.stepIndex;
+        if (next.stage === 'quiz') {
+          listItem.theoryDone = true;
+          if (!listItem.completed) listItem.status = 'theory_done';
+        }
       }
-      render();
+    } catch { /* progress still stays in this session */ }
+    if (next.stage === 'quiz') {
+      const source = state.lesson.quiz || [];
+      const questions = prepareQuiz(source, { shuffleQuestions: Boolean(state.lesson.completed) });
+      state.lessonQuiz = {
+        questions,
+        original: source,
+        index: 0,
+        picked: null,
+        score: 0,
+        answersById: {},
+        missIds: [],
+        done: false,
+        passed: false,
+        review: false,
+      };
+      state.view = 'lessonQuiz';
     }
+    render();
     return;
   }
   if (target.dataset.lessonCheck && state.lessonFlow && state.lesson) {
@@ -2661,7 +2828,7 @@ view.addEventListener('click', async (event) => {
     try {
       const data = await api(`/api/lessons/${target.dataset.lesson}`);
       state.lesson = data.lesson;
-      state.lessonFlow = createLessonFlow(data.lesson);
+      state.lessonFlow = createLessonFlow(data.lesson, data.lesson.completed ? 0 : data.lesson.stepIndex || 0);
       const listItem = state.lessons.find((item) => item.id === data.lesson.id);
       if (listItem) {
         listItem.opened = true;
@@ -2781,7 +2948,7 @@ view.addEventListener('click', async (event) => {
     const guest = await api('/api/auth/guest', { method: 'POST', body: {} });
     saveToken(guest.token);
     await refreshAll();
-    toast('Вы вышли. На этом устройстве снова гостевой режим.');
+    toast('Ты вышел. На этом устройстве снова гостевой режим.');
     dismissPraise();
     state.view = 'profile';
     render();
@@ -2804,7 +2971,7 @@ document.querySelector('.app-header').addEventListener('click', (event) => {
   if (streak) {
     const n = state.stats?.streak || 0;
     const freezes = state.stats?.streakFreezes || 0;
-    openSheet('Серия дней', `<p class="lede">Сейчас серия: ${n} ${plural(n, 'день', 'дня', 'дней')}. Занимайтесь хотя бы коротко каждый день, чтобы она росла. Если пропустите один день, чашка-оберег может сохранить серию. Чашек сейчас: ${freezes}.</p>`);
+    openSheet('Серия дней', `<p class="lede">Сейчас серия: ${n} ${plural(n, 'день', 'дня', 'дней')}. Занимайся хотя бы коротко каждый день, чтобы она росла. Если пропустишь один день, чашка-оберег может сохранить серию. Чашек сейчас: ${freezes}.</p>`);
   }
 });
 

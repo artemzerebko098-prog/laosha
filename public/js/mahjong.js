@@ -243,7 +243,7 @@ export function renderMahjong(state, { esc }) {
   if (state.pool.length < 4) {
     return `
       <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <p class="empty">Для игры нужно хотя бы четыре изученных слова. Пройдите урок 1 или включите свободную практику.</p>
+      <p class="empty">Для игры нужно хотя бы четыре знакомых слова. Пройди урок 1 или включи свободную практику.</p>
       <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (!state.playing && !state.over) {
@@ -255,7 +255,7 @@ export function renderMahjong(state, { esc }) {
           <div>
             <p class="eyebrow">блиц</p>
             <h2>Маджонг-блиц</h2>
-            <p>Найдите пары: иероглиф и его перевод. 60 секунд, комбо и новая доска сразу после сборки. Рекорд: ${state.best}.</p>
+            <p>Найди пары: иероглиф и его перевод. 60 секунд, комбо и новая доска сразу после сборки. Рекорд: ${state.best}.</p>
           </div>
         </section>
         <div class="segment" role="group" aria-label="Пара к иероглифу">
@@ -281,7 +281,7 @@ export function renderMahjong(state, { esc }) {
         <span id="mahjong-time">${Math.ceil(state.timeLeft)} с</span>
       </div>
       <div class="progress-line mahjong-timer"><i id="mahjong-bar" style="width:${Math.max(0, (state.timeLeft / (state.duration || 60)) * 100)}%"></i></div>
-      <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Откройте иероглиф и его пару'}</div></div>
+      <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Открой иероглиф и его пару'}</div></div>
       <div class="mj-grid" id="mahjong-grid" data-game="mahjong"></div>
     </div>`;
 }
@@ -290,7 +290,7 @@ export function refreshMahjongHud(state, { esc }) {
   paintHud(state);
   const teachHost = document.getElementById('game-teach-slot');
   if (teachHost) {
-    teachHost.innerHTML = `<div class="game-teach">${state.teach ? esc(state.teach) : 'Откройте иероглиф и его пару'}</div>`;
+    teachHost.innerHTML = `<div class="game-teach">${state.teach ? esc(state.teach) : 'Открой иероглиф и его пару'}</div>`;
   }
   return Boolean(document.getElementById('mahjong-grid'));
 }

@@ -350,7 +350,7 @@ export function renderLanterns(state, helpers) {
   if (state.pool.length < 4) {
     return `
       <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <p class="empty">Для игры нужно хотя бы четыре изученных слова. Пройдите урок 1 или включите свободную практику.</p>
+      <p class="empty">Для игры нужно хотя бы четыре знакомых слова. Пройди урок 1 или включи свободную практику.</p>
       <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (!state.playing && !state.over) {
@@ -362,7 +362,7 @@ export function renderLanterns(state, helpers) {
           <div>
             <p class="eyebrow">аркада</p>
             <h2>Лопай фонарики</h2>
-            <p>Нажимайте на фонарик с нужным знаком. Удобно одной рукой. Рекорд: ${state.best}.</p>
+            <p>Нажимай на фонарик с нужным знаком. Удобно одной рукой. Рекорд: ${state.best}.</p>
           </div>
         </section>
         <div class="segment" role="group" aria-label="Подсказка">
@@ -388,7 +388,7 @@ export function renderLanterns(state, helpers) {
         <span class="meta">серия ${state.combo}</span>
       </div>
       <div class="game-prompt">
-        <p class="eyebrow">лопните фонарик</p>
+        <p class="eyebrow">лопни фонарик</p>
         ${promptHtml(state, helpers)}
         ${state.promptMode === 'ru' ? `<div class="meta">${esc(prompt.pinyin)}</div>` : ''}
       </div>
@@ -409,7 +409,7 @@ export function refreshLanternHud(state, helpers) {
     ${heartsHtml(state.hearts)}
     <span class="meta">серия ${state.combo}</span>`;
   prompt.innerHTML = `
-    <p class="eyebrow">лопните фонарик</p>
+    <p class="eyebrow">лопни фонарик</p>
     ${promptHtml(state, helpers)}
     ${state.promptMode === 'ru' ? `<div class="meta">${helpers.esc(state.target.pinyin)}</div>` : ''}`;
   if (teachHost) {

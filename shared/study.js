@@ -86,15 +86,27 @@ export function cardsForScope(cards = [], dictionary = [], {
   return [...cards];
 }
 
-export function knowledgeProgress(cards = [], now = Date.now()) {
-  const fresh = cards.filter((card) => Number(card.repetitions) === 0).length;
+export function isMasteredWord(card) {
+  return Number(card?.repetitions) >= 2 || Number(card?.intervalDays ?? card?.interval_days) >= 6;
+}
+
+export function wordStatus(card) {
+  if (!card) return 'new';
+  if (isMasteredWord(card)) return 'mastered';
+  if (Number(card.repetitions) >= 1) return 'reinforcing';
+  return 'learning';
+}
+
+export function knowledgeProgress(cards = [], now = Date.now(), { courseNew = 0 } = {}) {
   const due = cards.filter((card) => isDueCard(card, now)).length;
-  const mastered = cards.filter((card) => Number(card.repetitions) >= 2 || Number(card.intervalDays ?? card.interval_days) >= 6).length;
-  const learning = Math.max(0, cards.length - fresh - mastered);
+  const mastered = cards.filter((card) => isMasteredWord(card)).length;
+  const learning = cards.filter((card) => wordStatus(card) === 'learning').length;
+  const reinforcing = cards.filter((card) => wordStatus(card) === 'reinforcing').length;
   return {
     total: cards.length,
-    new: fresh,
+    new: Math.max(0, Number(courseNew) || 0),
     learning,
+    reinforcing,
     mastered,
     due,
   };
@@ -179,7 +191,7 @@ export function todayPrimaryAction({
 
 export function emptyPracticeCopy(scope = 'studied') {
   if (scope === 'free') {
-    return 'В свободной практике пока не нашлось подходящих слов. Попробуйте другой режим.';
+    return 'В свободной практике пока не нашлось подходящих слов. Попробуй другой режим.';
   }
-  return 'Сначала пройдите урок 1 — слова попадут в колоду после зачёта. Можно также включить свободную практику, если хотите заниматься словами всего курса.';
+  return 'Сначала пройди урок 1 — слова попадут в колоду после зачёта. Можно также включить свободную практику, если хочешь заниматься словами всего курса.';
 }

@@ -18,7 +18,7 @@ import {
   SEALS,
   teaSteps,
 } from '../shared/progress.js';
-import { scoreAnswers } from '../shared/quiz.js';
+import { isCorrectPick, scoreAnswers } from '../shared/quiz.js';
 import { knowledgeProgress, lessonState } from '../shared/study.js';
 import { saveOnboardingPrefs } from '../shared/onboarding.js';
 import { normalizeDailyGoal } from '../shared/today.js';
@@ -316,12 +316,16 @@ export async function createApp({
       );
     }
     for (const row of await db.all('SELECT * FROM errors WHERE user_id = ?', [fromId])) {
-      const existing = await db.get('SELECT * FROM errors WHERE user_id = ? AND hanzi = ?', [toId, row.hanzi]);
+      const errorKey = row.error_key || `word:${row.hanzi}`;
+      const existing = await db.get('SELECT * FROM errors WHERE user_id = ? AND error_key = ?', [toId, errorKey]);
       if (existing) continue;
       await db.run(
-        `INSERT INTO errors (id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), toId, row.hanzi, row.pinyin, row.translation, row.dict_id, row.source, row.missed_at, row.resolved],
+        `INSERT INTO errors (id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved, kind, question_id, lesson_id, prompt, explanation, payload, error_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id(), toId, row.hanzi, row.pinyin, row.translation, row.dict_id, row.source, row.missed_at, row.resolved,
+          row.kind || 'word', row.question_id || null, row.lesson_id || null, row.prompt || '', row.explanation || '', row.payload || '', errorKey,
+        ],
       );
     }
     for (const row of await db.all('SELECT * FROM seals WHERE user_id = ?', [fromId])) {
@@ -433,28 +437,82 @@ export async function createApp({
     return fresh;
   }
 
+  function errorKeyFor(payload) {
+    const explicit = String(payload.errorKey || payload.error_key || '').trim();
+    if (explicit) return explicit.slice(0, 120);
+    const questionId = String(payload.questionId || payload.question_id || '').trim();
+    if (questionId) return `quiz:${questionId}`.slice(0, 120);
+    const hanzi = String(payload.hanzi || '').trim();
+    if (!hanzi) return '';
+    return `word:${hanzi}`.slice(0, 120);
+  }
+
+  function publicError(row) {
+    let payload = {};
+    try { payload = row.payload ? JSON.parse(row.payload) : {}; } catch { payload = {}; }
+    return {
+      id: row.id,
+      hanzi: row.hanzi,
+      pinyin: row.pinyin,
+      translation: row.translation,
+      dictId: row.dict_id,
+      source: row.source,
+      missedAt: row.missed_at,
+      kind: row.kind || 'word',
+      questionId: row.question_id || '',
+      lessonId: row.lesson_id || '',
+      prompt: row.prompt || '',
+      explanation: row.explanation || '',
+      payload,
+      errorKey: row.error_key,
+    };
+  }
+
   async function recordError(user, payload, clock) {
     const hanzi = String(payload.hanzi || '').trim();
-    if (!hanzi) return null;
+    const questionId = String(payload.questionId || payload.question_id || '').trim();
+    const errorKey = errorKeyFor(payload);
+    if (!errorKey) return null;
     const pinyin = String(payload.pinyin || '').trim();
-    const translation = String(payload.translation || payload.ru || '').trim();
+    const translation = String(payload.translation || payload.ru || payload.explanation || '').trim();
     const dictId = payload.dictId || payload.dict_id || null;
     const source = String(payload.source || 'practice').slice(0, 40);
+    const kind = String(payload.kind || (questionId ? 'quiz' : 'word')).slice(0, 24);
+    const lessonId = String(payload.lessonId || payload.lesson_id || '').trim() || null;
+    const prompt = String(payload.prompt || payload.q || '').trim();
+    const explanation = String(payload.explanation || '').trim();
+    const storedPayload = JSON.stringify(payload.payload && typeof payload.payload === 'object' ? payload.payload : {
+      q: prompt,
+      options: payload.options || [],
+      correct: payload.correct || '',
+      correctId: payload.correctId || '',
+      explanation,
+      audioSamples: payload.audioSamples || [],
+      taughtInStep: payload.taughtInStep || '',
+    });
     const stamp = nowIso();
-    const existing = await db.get('SELECT * FROM errors WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+    const existing = await db.get('SELECT * FROM errors WHERE user_id = ? AND error_key = ?', [user.id, errorKey]);
     if (existing) {
       await db.run(
-        'UPDATE errors SET pinyin = ?, translation = ?, dict_id = COALESCE(?, dict_id), source = ?, missed_at = ?, resolved = 0 WHERE id = ?',
-        [pinyin || existing.pinyin, translation || existing.translation, dictId, source, stamp, existing.id],
+        `UPDATE errors SET hanzi = ?, pinyin = ?, translation = ?, dict_id = COALESCE(?, dict_id), source = ?, missed_at = ?, resolved = 0,
+          kind = ?, question_id = ?, lesson_id = ?, prompt = ?, explanation = ?, payload = ?
+         WHERE id = ?`,
+        [
+          hanzi || existing.hanzi, pinyin || existing.pinyin, translation || existing.translation, dictId, source, stamp,
+          kind, questionId || existing.question_id, lessonId || existing.lesson_id, prompt || existing.prompt, explanation || existing.explanation, storedPayload,
+          existing.id,
+        ],
       );
     } else {
       await db.run(
-        `INSERT INTO errors (id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-        [id(), user.id, hanzi, pinyin, translation, dictId, source, stamp],
+        `INSERT INTO errors (id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved, kind, question_id, lesson_id, prompt, explanation, payload, error_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+        [id(), user.id, hanzi, pinyin, translation, dictId, source, stamp, kind, questionId || null, lessonId, prompt, explanation, storedPayload, errorKey],
       );
     }
-    const card = await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+    const card = hanzi && (kind === 'word' || kind === 'sentence')
+      ? await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi])
+      : null;
     if (card) {
       await db.run(
         'UPDATE cards SET due_at = ?, ease = ?, lapses = ?, updated_at = ? WHERE id = ? AND user_id = ?',
@@ -462,7 +520,31 @@ export async function createApp({
       );
     }
     await bumpActivity(user, clock);
-    return db.get('SELECT * FROM errors WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+    return db.get('SELECT * FROM errors WHERE user_id = ? AND error_key = ?', [user.id, errorKey]);
+  }
+
+  async function recordQuizMiss(user, lesson, question, clock) {
+    const sample = (question.audioSamples || []).find((item) => /\p{Script=Han}/u.test(String(item))) || '';
+    return recordError(user, {
+      hanzi: sample,
+      pinyin: '',
+      translation: question.explanation || question.q || '',
+      source: 'lesson-quiz',
+      kind: question.kind || 'quiz',
+      questionId: question.id,
+      lessonId: lesson.id,
+      prompt: question.q,
+      explanation: question.explanation || '',
+      payload: {
+        q: question.q,
+        options: question.options || [],
+        correct: question.correct || '',
+        explanation: question.explanation || '',
+        audioSamples: question.audioSamples || [],
+        taughtInStep: question.taughtInStep || '',
+        kind: question.kind || 'quiz',
+      },
+    }, clock);
   }
 
   async function statsFor(userId, clock) {
@@ -470,11 +552,14 @@ export async function createApp({
     const now = Date.now();
     const due = cards.filter((card) => new Date(card.due_at).getTime() <= now).length;
     const learned = cards.filter((card) => Number(card.repetitions) >= 2 || Number(card.interval_days) >= 6).length;
+    const owned = new Set(cards.map((card) => card.dict_id).filter(Boolean));
+    const courseIds = new Set(lessons.flatMap((lesson) => lesson.vocab));
+    const courseNew = [...courseIds].filter((dictId) => !owned.has(dictId)).length;
     const knowledge = knowledgeProgress(cards.map((card) => ({
       repetitions: card.repetitions,
       intervalDays: card.interval_days,
       dueAt: card.due_at,
-    })));
+    })), Date.now(), { courseNew });
     const startIso = startOfLocalDayIso(clock.localDate, clock.tzOffset);
     const reviewsTodayRow = await db.get(
       'SELECT COUNT(*) AS n FROM reviews WHERE user_id = ? AND reviewed_at >= ?',
@@ -608,6 +693,7 @@ export async function createApp({
             theoryDone: Boolean(row.theory_done) || completed,
             quizScore: row.quiz_score ?? null,
             quizTotal: row.quiz_total ?? null,
+            stepIndex: Number(row.step_index) || 0,
             status: lessonState({
               completed,
               opened: Boolean(row.opened) || completed,
@@ -648,6 +734,7 @@ export async function createApp({
           theoryDone: Boolean(row?.theory_done) || completed,
           quizScore: row?.quiz_score ?? null,
           quizTotal: row?.quiz_total ?? null,
+          stepIndex: Number(row?.step_index) || 0,
           status: lessonState({
             completed,
             opened: Boolean(row?.opened) || completed,
@@ -668,10 +755,10 @@ export async function createApp({
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Введите почту целиком' });
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Введи почту целиком' });
       if (password.length < 6) return send(res, 400, { error: 'Пароль должен быть не короче 6 символов' });
       if (await db.get('SELECT * FROM users WHERE email = ?', [email])) {
-        return send(res, 409, { error: 'Эта почта уже занята. Войдите с ней.' });
+        return send(res, 409, { error: 'Эта почта уже занята. Войди с ней.' });
       }
 
       const current = await authUser(req);
@@ -705,7 +792,7 @@ export async function createApp({
       const current = await authUser(req);
       if (current && current.id !== user.id) {
         if (current.telegram_id && current.telegram_id !== user.telegram_id) {
-          return send(res, 409, { error: 'Этот Telegram уже связан с другим прогрессом. Задайте почту в профиле текущего аккаунта.' });
+          return send(res, 409, { error: 'Этот Telegram уже связан с другим прогрессом. Задай почту в профиле текущего аккаунта.' });
         }
         if (current.is_guest || !current.email) await mergeInto(current.id, user.id);
       }
@@ -970,7 +1057,10 @@ export async function createApp({
       await bumpActivity(user, local);
       await addDaily(user.id, local.localDate, { cards: 1 });
       if (rating !== 'again') {
-        await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND hanzi = ?', [user.id, card.hanzi]);
+        await db.run(
+          `UPDATE errors SET resolved = 1 WHERE user_id = ? AND hanzi = ? AND kind IN ('word', 'sentence')`,
+          [user.id, card.hanzi],
+        );
       }
       await unlockSeals(user.id, local);
       return send(res, 200, {
@@ -989,14 +1079,16 @@ export async function createApp({
       const body = await readBody(req);
       const opened = body.opened !== false;
       const theoryDone = Boolean(body.theoryDone);
+      const stepIndex = Math.max(0, Number(body.stepIndex) || 0);
       await db.run(
-        `INSERT INTO lesson_progress (user_id, lesson_id, completed, opened, theory_done, opened_at)
-         VALUES (?, ?, 0, ?, ?, ?)
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, opened, theory_done, opened_at, step_index)
+         VALUES (?, ?, 0, ?, ?, ?, ?)
          ON CONFLICT(user_id, lesson_id) DO UPDATE SET
            opened = CASE WHEN excluded.opened = 1 THEN 1 ELSE lesson_progress.opened END,
            theory_done = CASE WHEN excluded.theory_done = 1 THEN 1 ELSE lesson_progress.theory_done END,
-           opened_at = COALESCE(lesson_progress.opened_at, excluded.opened_at)`,
-        [user.id, lesson.id, opened ? 1 : 0, theoryDone ? 1 : 0, nowIso()],
+           opened_at = COALESCE(lesson_progress.opened_at, excluded.opened_at),
+           step_index = CASE WHEN excluded.step_index > 0 THEN excluded.step_index ELSE lesson_progress.step_index END`,
+        [user.id, lesson.id, opened ? 1 : 0, theoryDone ? 1 : 0, nowIso(), stepIndex],
       );
       return send(res, 200, { ok: true, stats: await statsFor(user.id, clockFrom(req, body)) });
     }
@@ -1050,6 +1142,16 @@ export async function createApp({
            theory_done = 1`,
         [user.id, lesson.id, passed ? 1 : 0, passed ? nowIso() : null, score, total],
       );
+      const missedIds = new Set(scored.misses.map((question) => question.id));
+      for (const question of questions) {
+        if (missedIds.has(question.id)) await recordQuizMiss(user, lesson, question, local);
+        else if (question.id) {
+          await db.run(
+            'UPDATE errors SET resolved = 1 WHERE user_id = ? AND error_key = ?',
+            [user.id, `quiz:${question.id}`],
+          );
+        }
+      }
       let imported = { added: 0, skipped: 0 };
       if (passed) {
         imported = await importLessonWords(user.id, lesson);
@@ -1127,15 +1229,7 @@ export async function createApp({
         [user.id],
       );
       return send(res, 200, {
-        errors: rows.map((row) => ({
-          id: row.id,
-          hanzi: row.hanzi,
-          pinyin: row.pinyin,
-          translation: row.translation,
-          dictId: row.dict_id,
-          source: row.source,
-          missedAt: row.missed_at,
-        })),
+        errors: rows.map(publicError),
       });
     }
 
@@ -1145,16 +1239,10 @@ export async function createApp({
       const body = await readBody(req);
       const local = clockFrom(req, body);
       const row = await recordError(user, body, local);
-      if (!row) return send(res, 400, { error: 'Нужен иероглиф' });
+      if (!row) return send(res, 400, { error: 'Нужен иероглиф или вопрос' });
       const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
       return send(res, 200, {
-        error: {
-          id: row.id,
-          hanzi: row.hanzi,
-          pinyin: row.pinyin,
-          translation: row.translation,
-          source: row.source,
-        },
+        error: publicError(row),
         cards: cards.map(publicCard),
         stats: await statsFor(user.id, local),
       });
@@ -1165,9 +1253,31 @@ export async function createApp({
       if (!user) return;
       const body = await readBody(req);
       const hanzi = String(body.hanzi || '').trim();
-      if (hanzi) await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
-      else if (body.id) await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND id = ?', [user.id, body.id]);
-      return send(res, 200, { ok: true, stats: await statsFor(user.id, clockFrom(req, body)) });
+      const picked = body.picked;
+      if (body.id && picked != null && body.check !== false) {
+        const row = await db.get('SELECT * FROM errors WHERE user_id = ? AND id = ?', [user.id, body.id]);
+        if (!row) return send(res, 404, { error: 'Ошибка уже закрыта' });
+        const stored = publicError(row);
+        const question = stored.payload?.q ? stored.payload : { correct: row.translation, options: [row.translation] };
+        const ok = isCorrectPick(question, picked) || String(picked) === String(question.correct || row.translation || '');
+        if (!ok) {
+          return send(res, 200, {
+            ok: false,
+            resolved: false,
+            explanation: stored.explanation || row.explanation || '',
+            stats: await statsFor(user.id, clockFrom(req, body)),
+          });
+        }
+        await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND id = ?', [user.id, body.id]);
+        return send(res, 200, { ok: true, resolved: true, stats: await statsFor(user.id, clockFrom(req, body)) });
+      }
+      if (hanzi) {
+        await db.run(
+          `UPDATE errors SET resolved = 1 WHERE user_id = ? AND hanzi = ? AND kind IN ('word', 'sentence')`,
+          [user.id, hanzi],
+        );
+      } else if (body.id) await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND id = ?', [user.id, body.id]);
+      return send(res, 200, { ok: true, resolved: true, stats: await statsFor(user.id, clockFrom(req, body)) });
     }
 
     if (method === 'GET' && pathname === '/api/stats') {

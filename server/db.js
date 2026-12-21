@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS lesson_progress (
   opened INTEGER NOT NULL DEFAULT 0,
   theory_done INTEGER NOT NULL DEFAULT 0,
   opened_at TEXT,
+  step_index INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, lesson_id),
   FOREIGN KEY (user_id) REFERENCES users(id)
 );
@@ -91,14 +92,21 @@ CREATE TABLE IF NOT EXISTS daily_progress (
 CREATE TABLE IF NOT EXISTS errors (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
-  hanzi TEXT NOT NULL,
+  hanzi TEXT NOT NULL DEFAULT '',
   pinyin TEXT NOT NULL DEFAULT '',
   translation TEXT NOT NULL DEFAULT '',
   dict_id TEXT,
   source TEXT NOT NULL,
   missed_at TEXT NOT NULL,
   resolved INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(user_id, hanzi),
+  kind TEXT NOT NULL DEFAULT 'word',
+  question_id TEXT,
+  lesson_id TEXT,
+  prompt TEXT NOT NULL DEFAULT '',
+  explanation TEXT NOT NULL DEFAULT '',
+  payload TEXT NOT NULL DEFAULT '',
+  error_key TEXT NOT NULL DEFAULT '',
+  UNIQUE(user_id, error_key),
   FOREIGN KEY (user_id) REFERENCES users(id)
 );
 CREATE TABLE IF NOT EXISTS seals (
@@ -118,6 +126,14 @@ const SQLITE_MIGRATIONS = [
   ['lesson_progress', 'opened', 'INTEGER NOT NULL DEFAULT 0'],
   ['lesson_progress', 'theory_done', 'INTEGER NOT NULL DEFAULT 0'],
   ['lesson_progress', 'opened_at', 'TEXT'],
+  ['lesson_progress', 'step_index', 'INTEGER NOT NULL DEFAULT 0'],
+  ['errors', 'kind', "TEXT NOT NULL DEFAULT 'word'"],
+  ['errors', 'question_id', 'TEXT'],
+  ['errors', 'lesson_id', 'TEXT'],
+  ['errors', 'prompt', "TEXT NOT NULL DEFAULT ''"],
+  ['errors', 'explanation', "TEXT NOT NULL DEFAULT ''"],
+  ['errors', 'payload', "TEXT NOT NULL DEFAULT ''"],
+  ['errors', 'error_key', "TEXT NOT NULL DEFAULT ''"],
   ['cards', 'favorite', 'INTEGER NOT NULL DEFAULT 0'],
   ['reviews', 'prev_ease', 'REAL'],
   ['reviews', 'prev_interval_days', 'REAL'],
@@ -130,6 +146,17 @@ const POSTGRES_MIGRATIONS = [
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS opened INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS theory_done INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS opened_at TEXT',
+  'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS step_index INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT \'word\'',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS question_id TEXT',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS lesson_id TEXT',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS prompt TEXT NOT NULL DEFAULT \'\'',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS explanation TEXT NOT NULL DEFAULT \'\'',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS payload TEXT NOT NULL DEFAULT \'\'',
+  'ALTER TABLE errors ADD COLUMN IF NOT EXISTS error_key TEXT NOT NULL DEFAULT \'\'',
+  'UPDATE errors SET error_key = \'word:\' || hanzi WHERE error_key IS NULL OR error_key = \'\'',
+  'ALTER TABLE errors DROP CONSTRAINT IF EXISTS errors_user_id_hanzi_key',
+  'CREATE UNIQUE INDEX IF NOT EXISTS errors_user_error_key ON errors(user_id, error_key)',
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_freezes INTEGER NOT NULL DEFAULT 1',
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_writes INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_score INTEGER',
@@ -158,6 +185,62 @@ function sqliteHasColumn(db, table, column) {
   return db.prepare(`PRAGMA table_info(${table})`).all().some((row) => row.name === column);
 }
 
+function sqliteIndexSql(db, table) {
+  return db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table)?.sql || '';
+}
+
+function migrateSqliteErrors(db) {
+  const sql = sqliteIndexSql(db, 'errors');
+  if (!sql) return;
+  const needsRebuild = /UNIQUE\s*\(\s*user_id\s*,\s*hanzi\s*\)/i.test(sql) || !sqliteHasColumn(db, 'errors', 'error_key');
+  if (!needsRebuild) {
+    db.exec(`UPDATE errors SET error_key = CASE WHEN error_key = '' OR error_key IS NULL THEN 'word:' || hanzi ELSE error_key END`);
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS errors_user_error_key ON errors(user_id, error_key)');
+    return;
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS errors_v2 (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      hanzi TEXT NOT NULL DEFAULT '',
+      pinyin TEXT NOT NULL DEFAULT '',
+      translation TEXT NOT NULL DEFAULT '',
+      dict_id TEXT,
+      source TEXT NOT NULL,
+      missed_at TEXT NOT NULL,
+      resolved INTEGER NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL DEFAULT 'word',
+      question_id TEXT,
+      lesson_id TEXT,
+      prompt TEXT NOT NULL DEFAULT '',
+      explanation TEXT NOT NULL DEFAULT '',
+      payload TEXT NOT NULL DEFAULT '',
+      error_key TEXT NOT NULL DEFAULT '',
+      UNIQUE(user_id, error_key),
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+  `);
+  const hasKey = sqliteHasColumn(db, 'errors', 'error_key');
+  db.exec(`
+    INSERT OR IGNORE INTO errors_v2 (
+      id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved,
+      kind, question_id, lesson_id, prompt, explanation, payload, error_key
+    )
+    SELECT
+      id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved,
+      ${sqliteHasColumn(db, 'errors', 'kind') ? "COALESCE(kind, 'word')" : "'word'"},
+      ${sqliteHasColumn(db, 'errors', 'question_id') ? 'question_id' : 'NULL'},
+      ${sqliteHasColumn(db, 'errors', 'lesson_id') ? 'lesson_id' : 'NULL'},
+      ${sqliteHasColumn(db, 'errors', 'prompt') ? "COALESCE(prompt, '')" : "''"},
+      ${sqliteHasColumn(db, 'errors', 'explanation') ? "COALESCE(explanation, '')" : "''"},
+      ${sqliteHasColumn(db, 'errors', 'payload') ? "COALESCE(payload, '')" : "''"},
+      ${hasKey ? "CASE WHEN error_key IS NULL OR error_key = '' THEN 'word:' || hanzi ELSE error_key END" : "'word:' || hanzi"}
+    FROM errors;
+  `);
+  db.exec('DROP TABLE errors');
+  db.exec('ALTER TABLE errors_v2 RENAME TO errors');
+}
+
 function migrateSqlite(db) {
   db.exec(SCHEMA_SQL);
   for (const [table, column, type] of SQLITE_MIGRATIONS) {
@@ -165,6 +248,7 @@ function migrateSqlite(db) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+  migrateSqliteErrors(db);
 }
 
 function wrapSqlite(db) {

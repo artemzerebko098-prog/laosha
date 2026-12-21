@@ -1,4 +1,6 @@
 import HanziWriter from '/vendor/hanzi-writer.js';
+import { mascotImg } from './mascot.js';
+import { icon } from './icons.js';
 
 const HAN = /\p{Script=Han}/u;
 
@@ -43,10 +45,10 @@ export function practiceItems(cards, dictionary, { fallback = false } = {}) {
 function colors() {
   const light = document.documentElement.getAttribute('data-theme') === 'light';
   return {
-    strokeColor: light ? '#1A1A1E' : '#F4F1EA',
-    outlineColor: light ? 'rgba(26,26,30,0.16)' : 'rgba(244,241,234,0.2)',
-    drawingColor: light ? '#D44836' : '#D94E3B',
-    highlightColor: light ? '#D4A553' : '#D4A553',
+    strokeColor: light ? '#202124' : '#F6F4EE',
+    outlineColor: light ? 'rgba(32,33,36,0.16)' : 'rgba(246,244,238,0.2)',
+    drawingColor: light ? '#C83F32' : '#EF6250',
+    highlightColor: light ? '#C99A45' : '#E5BA66',
   };
 }
 
@@ -235,6 +237,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
     return `
       <button class="back-link" type="button" data-action="go-practice">← К практике</button>
       <div class="summary">
+        ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
         <p class="eyebrow">прописи</p>
         <h2>Знаки написаны</h2>
         <p class="lede">Лаоша доволен спокойным темпом. Можно пройти ещё круг или вернуться к плану дня.</p>
@@ -264,7 +267,13 @@ export function renderHandwriting(session, { esc, pyHtml }) {
     : '';
   return `
     <button class="back-link" type="button" data-action="go-practice">← К практике</button>
-    <p class="eyebrow">прописи · ${session.index + 1} из ${session.items.length}</p>
+    <div class="write-hero">
+      ${mascotImg('write', 'mascot-figure', 'Лаоша пишет иероглиф')}
+      <div>
+        <p class="eyebrow">прописи · ${session.index + 1} из ${session.items.length}</p>
+        <h2>Черта за чертой</h2>
+      </div>
+    </div>
     <div class="segment three" role="group" aria-label="Сложность прописей">
       ${levels.map(([id, label]) => `<button type="button" data-write-level="${id}" class="${session.level === id ? 'on' : ''}">${label}</button>`).join('')}
     </div>
@@ -285,7 +294,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
     <p class="write-status" id="write-status"></p>
     <div class="row write-tools" style="justify-content:center;margin-bottom:12px;flex-wrap:wrap">
       <button class="icon-btn" type="button" data-speak-text="${esc(item.hanzi)}" aria-label="Прослушать">
-        <svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg>
+        ${icon('speaker')}
       </button>
       <button class="chip" type="button" data-action="write-animate">Показать порядок черт</button>
       ${memory ? '<button class="chip" type="button" data-action="write-peek">Подглядеть на 1 сек</button>' : ''}

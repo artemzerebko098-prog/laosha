@@ -3,7 +3,7 @@ import { SHARE_CONFIG } from './config.js';
 const COPY_TOAST = 'Ссылка скопирована — можно отправить другу!';
 const SHARE_SHEET_TITLE = 'Поделиться «Лаошей»';
 const COPY_BUTTON_LABEL = 'Скопировать ссылку';
-const COPIED_BUTTON_LABEL = 'Скопировано ✓';
+const COPIED_BUTTON_LABEL = 'Скопировано';
 
 let inFlight = false;
 let shareSheetKeyHandler = null;

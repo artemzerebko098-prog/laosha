@@ -11,11 +11,13 @@ import {
   writeHighScore,
 } from '/shared/arcade.js';
 import { renderArcadeSummary } from './arcade.js';
+import { mascotImg, mascotSrc } from './mascot.js';
+import { heartsHtml } from './icons.js';
 import { burst, createFx, drawFx, drawLanternBody, drawSky, popup, stepFx, themeStage } from './arcade-fx.js';
 import { sfx, unlockAudio } from './sfx.js';
 
 const mascot = new Image();
-mascot.src = '/images/laosha-avatar.jpg';
+mascot.src = mascotSrc('tea');
 
 let raf = 0;
 let running = false;
@@ -452,7 +454,7 @@ export function renderCatcher(state, helpers) {
       <div class="game-lobby">
         <button class="back-link" type="button" data-action="go-games">← К играм</button>
         <section class="hello">
-          <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+          ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
           <div>
             <p class="eyebrow">аркада</p>
             <h2>Лаоша ловит иероглифы</h2>
@@ -477,7 +479,7 @@ export function renderCatcher(state, helpers) {
       </div>
       <div class="game-hud">
         <b>Очки ${state.score}</b>
-        <span class="hearts" aria-label="Жизни">${'♥'.repeat(state.hearts)}${'♡'.repeat(Math.max(0, 3 - state.hearts))}</span>
+        ${heartsHtml(state.hearts)}
         <span class="meta">серия ${state.combo}</span>
       </div>
       <div class="game-prompt">
@@ -502,7 +504,7 @@ export function refreshCatcherHud(state, helpers) {
   if (!hud || !prompt || !state.target) return false;
   hud.innerHTML = `
     <b>Очки ${state.score}</b>
-    <span class="hearts" aria-label="Жизни">${'♥'.repeat(state.hearts)}${'♡'.repeat(Math.max(0, 3 - state.hearts))}</span>
+    ${heartsHtml(state.hearts)}
     <span class="meta">серия ${state.combo}</span>`;
   prompt.innerHTML = `
     <p class="eyebrow">поймайте знак</p>

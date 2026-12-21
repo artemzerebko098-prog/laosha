@@ -6,6 +6,8 @@ import {
   shuffledFirstWordOptions,
 } from '/shared/onboarding.js';
 import { DAILY_GOALS } from '/shared/today.js';
+import { mascotImg } from './mascot.js';
+import { icon } from './icons.js';
 
 function tourDone() {
   try { return localStorage.getItem(TOUR_KEY) === '1'; } catch { return false; }
@@ -58,11 +60,12 @@ export function startTour({ force = false, speak, onComplete } = {}) {
 
   const paint = () => {
     const item = ONBOARDING_STEPS[session.step];
+    const emotion = session.celebrated ? 'happy' : (session.picked && !session.celebrated ? 'support' : 'tea');
     root.hidden = false;
     root.innerHTML = `
       <div class="tour-card onboard-card" role="dialog" aria-modal="true" aria-label="Знакомство с Лаошей">
         <div class="tour-top">
-          <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша с чашкой чая">
+          ${mascotImg(emotion, 'hero-avatar', 'Лаоша')}
           <div>
             <p class="eyebrow">шаг ${session.step + 1} из ${ONBOARDING_STEPS.length}</p>
             <h3>${item.title}</h3>
@@ -160,13 +163,14 @@ function stepBody(session) {
         <div class="hanzi">${FIRST_WORD.hanzi}</div>
         <div class="pinyin">${FIRST_WORD.pinyin}</div>
         <p class="translation">${FIRST_WORD.translation}</p>
-        <button class="primary" type="button" data-speak-first>🔊 Слушать</button>
+        <button class="primary speak-chip" type="button" data-speak-first>${icon('speaker')} Слушать</button>
       </div>
       <button class="ghost" type="button" data-word-ready style="margin-top:12px">Дальше</button>`;
   }
   if (session.celebrated) {
     return `
       <div class="summary">
+        ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
         <p class="eyebrow">получилось</p>
         <h2>Первое слово уже выучено!</h2>
         <p class="lede">${FIRST_WORD.hanzi} · ${FIRST_WORD.pinyin} — ${FIRST_WORD.translation}. Это слово поедет с тобой в первый урок.</p>
@@ -186,8 +190,11 @@ function stepBody(session) {
     </div>
     ${session.picked && !session.celebrated ? `
       <div class="feedback-card bad">
-        <strong>Почти получилось</strong>
-        <p>${FIRST_WORD.hanzi} значит «Привет». Послушайте ещё раз и выберите верный ответ.</p>
+        ${mascotImg('support', 'mascot-figure', 'Лаоша поддерживает')}
+        <div>
+          <div class="feedback-head">${icon('alert')}<strong>Почти получилось</strong></div>
+          <p>${FIRST_WORD.hanzi} значит «Привет». Послушайте ещё раз и выберите верный ответ.</p>
+        </div>
       </div>
       <button class="primary" type="button" data-word-retry style="margin-top:12px">Попробовать ещё раз</button>` : ''}`;
 }

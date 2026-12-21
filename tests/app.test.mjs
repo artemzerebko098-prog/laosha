@@ -237,8 +237,10 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     const html = await page.text();
     assert.match(html, /<title>Лаоша<\/title>/);
     assert.match(html, /telegram-web-app\.js/);
-    assert.match(html, /laosha-avatar\.jpg/);
-    assert.match(html, /laosha-praise\.jpg/);
+    assert.match(html, /laosha-tea\.png/);
+    assert.match(html, /laosha-happy\.png/);
+    assert.match(html, /Manrope:wght@400;500;600;700;800/);
+    assert.match(html, /Noto\+Sans\+SC:wght@400;500;700/);
     assert.match(html, /laosha\.theme/);
     assert.match(html, /id="tour"/);
     assert.match(html, /rel="manifest"/);
@@ -307,7 +309,10 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v8/);
+    assert.match(swBody, /laosha-shell-v9/);
+    assert.match(swBody, /\/img\/laosha-tea\.png/);
+    assert.match(swBody, /\/img\/game-catch\.jpg/);
+    assert.match(swBody, /\/js\/icons\.js/);
     assert.match(swBody, /\/shared\/today\.js/);
     assert.match(swBody, /\/shared\/onboarding\.js/);
     assert.match(swBody, /\/shared\/quiz\.js/);

@@ -160,10 +160,10 @@ function renderBoard(state) {
   }).join('');
 }
 
-export function createMahjongSession(cards, dictionary, matchMode = 'ru') {
+export function createMahjongSession(cards, dictionary, matchMode = 'ru', poolOptions = {}) {
   return {
     kind: 'mahjong',
-    pool: gamePool(cards, dictionary),
+    pool: gamePool(cards, dictionary, poolOptions),
     matchMode: matchMode === 'pinyin' ? 'pinyin' : 'ru',
     playing: false,
     over: false,
@@ -227,7 +227,8 @@ export function renderMahjong(state, { esc }) {
   if (state.pool.length < 4) {
     return `
       <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <p class="empty">Для игры нужно хотя бы четыре слова в колоде или словаре.</p>`;
+      <p class="empty">Для игры нужно хотя бы четыре изученных слова. Пройдите урок 1 или включите свободную практику.</p>
+      <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (!state.playing && !state.over) {
     return `

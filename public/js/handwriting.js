@@ -13,8 +13,8 @@ export function hanChars(text) {
   return [...String(text || '')].filter((ch) => HAN.test(ch));
 }
 
-export function practiceItems(cards, dictionary) {
-  const source = cards.length ? cards : dictionary.filter((word) => word.hsk === 1);
+export function practiceItems(cards, dictionary, { fallback = false } = {}) {
+  const source = cards.length ? cards : (fallback ? dictionary.filter((word) => word.hsk === 1) : []);
   const items = [];
   const seen = new Set();
   for (const entry of source) {
@@ -31,7 +31,7 @@ export function practiceItems(cards, dictionary) {
       chars,
     });
   }
-  if (items.length) return items;
+  if (items.length || !fallback) return items;
   return dictionary.filter((word) => word.hsk === 1).slice(0, 24).map((word) => ({
     hanzi: word.hanzi,
     pinyin: word.pinyin,
@@ -228,7 +228,8 @@ export function renderHandwriting(session, { esc, pyHtml }) {
   if (!session.items.length) {
     return `
       <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
-      <p class="empty">Пока нет иероглифов для прописей. Пройдите урок или добавьте слова.</p>`;
+      <p class="empty">Пока нет изученных иероглифов для прописей. Пройдите урок 1 или включите свободную практику.</p>
+      <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (session.done) {
     return `

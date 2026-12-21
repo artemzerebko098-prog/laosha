@@ -148,6 +148,8 @@ test('postgres adapter SQL stays dialect-safe and schema covers new tables', () 
   for (const table of ['users', 'cards', 'daily_progress', 'errors', 'seals', 'lesson_progress']) {
     assert.match(SCHEMA_SQL, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`));
   }
+  assert.match(SCHEMA_SQL, /opened INTEGER NOT NULL DEFAULT 0/);
+  assert.match(SCHEMA_SQL, /theory_done INTEGER NOT NULL DEFAULT 0/);
   assert.match(SCHEMA_SQL, /streak_freezes/);
 });
 

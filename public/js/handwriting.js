@@ -227,13 +227,13 @@ export function renderHandwriting(session, { esc, pyHtml }) {
   if (!session) return '<p class="empty">Готовлю прописи…</p>';
   if (!session.items.length) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <button class="back-link" type="button" data-action="go-practice">← К практике</button>
       <p class="empty">Пока нет изученных иероглифов для прописей. Пройдите урок 1 или включите свободную практику.</p>
       <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (session.done) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <button class="back-link" type="button" data-action="go-practice">← К практике</button>
       <div class="summary">
         <p class="eyebrow">прописи</p>
         <h2>Знаки написаны</h2>
@@ -241,7 +241,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
       </div>
       <div class="stack" style="margin-top:16px">
         <button class="primary" type="button" data-action="start-write">Ещё прописи</button>
-        <button class="ghost" type="button" data-action="go-study">На сегодня</button>
+        <button class="ghost" type="button" data-action="go-practice">К практике</button>
       </div>`;
   }
 
@@ -263,7 +263,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
       </div>`
     : '';
   return `
-    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    <button class="back-link" type="button" data-action="go-practice">← К практике</button>
     <p class="eyebrow">прописи · ${session.index + 1} из ${session.items.length}</p>
     <div class="segment three" role="group" aria-label="Сложность прописей">
       ${levels.map(([id, label]) => `<button type="button" data-write-level="${id}" class="${session.level === id ? 'on' : ''}">${label}</button>`).join('')}

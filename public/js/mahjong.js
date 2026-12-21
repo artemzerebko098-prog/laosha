@@ -7,6 +7,7 @@ import {
   readHighScore,
   writeHighScore,
 } from '/shared/arcade.js';
+import { renderArcadeSummary } from './arcade.js';
 import { sfx, unlockAudio } from './sfx.js';
 
 let timer = 0;
@@ -39,7 +40,7 @@ function tick(ts) {
   const clock = document.getElementById('mahjong-time');
   const bar = document.getElementById('mahjong-bar');
   if (clock) clock.textContent = `${Math.ceil(session.timeLeft)} с`;
-  if (bar) bar.style.width = `${Math.max(0, (session.timeLeft / 60) * 100)}%`;
+  if (bar) bar.style.width = `${Math.max(0, (session.timeLeft / (session.duration || 60)) * 100)}%`;
   if (session.timeLeft <= 0) {
     endGame(session);
     return;
@@ -96,6 +97,8 @@ function chooseTile(state, uid) {
     state.score += gained;
     state.pairs += 1;
     state.matched += 1;
+    state.hits = (state.hits || 0) + 1;
+    state.hitWords = [...(state.hitWords || []), { hanzi: first.hanzi, pinyin: first.pinyin, translation: first.translation }];
     first.gone = true;
     tile.gone = true;
     state.selected = null;
@@ -131,11 +134,14 @@ function chooseTile(state, uid) {
   state.combo = 0;
   state.boardMistakes += 1;
   hooks.haptic?.('error');
-  hooks.onMistake?.({
+  const missed = {
     hanzi: first?.hanzi || tile.hanzi,
     pinyin: first?.pinyin || tile.pinyin,
     translation: first?.translation || tile.translation,
-  });
+  };
+  state.misses = (state.misses || 0) + 1;
+  state.missedWords = [...(state.missedWords || []), missed];
+  hooks.onMistake?.(missed);
   sfx.wrong();
   flashTiles([first.uid, tile.uid], 'wrong');
   paintHud(state);
@@ -171,7 +177,12 @@ export function createMahjongSession(cards, dictionary, matchMode = 'ru', poolOp
     combo: 0,
     pairs: 0,
     best: readHighScore('mahjong'),
-    timeLeft: 60,
+    timeLeft: poolOptions.duration || 60,
+    duration: poolOptions.duration || 60,
+    hits: 0,
+    misses: 0,
+    hitWords: [],
+    missedWords: [],
     tiles: [],
     selected: null,
     lock: false,
@@ -190,7 +201,11 @@ export function startMahjongRound(state) {
   state.score = 0;
   state.combo = 0;
   state.pairs = 0;
-  state.timeLeft = 60;
+  state.timeLeft = state.duration || 60;
+  state.hits = 0;
+  state.misses = 0;
+  state.hitWords = [];
+  state.missedWords = [];
   state.teach = '';
   dealBoard(state);
   lastTs = 0;
@@ -250,18 +265,7 @@ export function renderMahjong(state, { esc }) {
       </div>`;
   }
   if (state.over) {
-    return `
-      <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <div class="summary">
-        <p class="eyebrow">время вышло</p>
-        <h2>${state.score} ${state.score === 1 ? 'очко' : 'очков'}</h2>
-        <p class="lede">Собрано пар: ${state.pairs}. Рекорд: ${state.best}.</p>
-      </div>
-      <div class="stack" style="margin-top:16px">
-        <button class="primary" type="button" data-action="game-start">Сыграть ещё</button>
-        <button class="ghost" type="button" data-action="share-score">Поделиться с другом</button>
-        <button class="ghost" type="button" data-action="open-mahjong">К началу игры</button>
-      </div>`;
+    return renderArcadeSummary(state, { esc, replay: 'Сыграть ещё раз', back: 'open-mahjong' });
   }
   return `
     <div class="game-shell mahjong-shell">
@@ -275,7 +279,7 @@ export function renderMahjong(state, { esc }) {
         <span class="meta">серия ${state.combo}</span>
         <span id="mahjong-time">${Math.ceil(state.timeLeft)} с</span>
       </div>
-      <div class="progress-line mahjong-timer"><i id="mahjong-bar" style="width:${Math.max(0, (state.timeLeft / 60) * 100)}%"></i></div>
+      <div class="progress-line mahjong-timer"><i id="mahjong-bar" style="width:${Math.max(0, (state.timeLeft / (state.duration || 60)) * 100)}%"></i></div>
       <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Откройте иероглиф и его пару'}</div></div>
       <div class="mj-grid" id="mahjong-grid" data-game="mahjong"></div>
     </div>`;

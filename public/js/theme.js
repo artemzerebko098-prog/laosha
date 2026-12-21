@@ -5,14 +5,27 @@ const THEME_COLORS = {
   light: '#F7F5F0',
 };
 
-export function readTheme() {
+export function readThemePref() {
   try {
     const stored = localStorage.getItem(THEME_KEY);
-    if (stored === 'light' || stored === 'dark') return stored;
+    if (stored === 'light' || stored === 'dark' || stored === 'system') return stored;
   } catch {
     /* private mode */
   }
   return 'dark';
+}
+
+export function resolveTheme(pref = readThemePref()) {
+  if (pref === 'light' || pref === 'dark') return pref;
+  try {
+    return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+export function readTheme() {
+  return resolveTheme(readThemePref());
 }
 
 export function applyTheme(theme, telegram) {
@@ -32,9 +45,14 @@ export function applyTheme(theme, telegram) {
 }
 
 export function persistTheme(theme) {
-  const next = theme === 'light' ? 'light' : 'dark';
+  const next = theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'dark';
   try { localStorage.setItem(THEME_KEY, next); } catch { /* ignore */ }
   return next;
+}
+
+export function setThemePref(pref, telegram) {
+  persistTheme(pref);
+  return applyTheme(resolveTheme(pref), telegram);
 }
 
 export function toggleTheme(telegram) {
@@ -43,6 +61,19 @@ export function toggleTheme(telegram) {
   return applyTheme(next, telegram);
 }
 
-export function themeLabel(theme = readTheme()) {
-  return theme === 'light' ? 'Светлая' : 'Ночная';
+export function themeLabel(theme = readThemePref()) {
+  if (theme === 'light') return 'Светлая';
+  if (theme === 'system') return 'Как в системе';
+  return 'Тёмная';
+}
+
+export function watchSystemTheme(telegram) {
+  try {
+    const media = window.matchMedia?.('(prefers-color-scheme: light)');
+    media?.addEventListener?.('change', () => {
+      if (readThemePref() === 'system') applyTheme(resolveTheme('system'), telegram);
+    });
+  } catch {
+    /* optional */
+  }
 }

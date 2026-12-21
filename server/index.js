@@ -20,6 +20,9 @@ import {
 } from '../shared/progress.js';
 import { scoreAnswers } from '../shared/quiz.js';
 import { knowledgeProgress, lessonState } from '../shared/study.js';
+import { saveOnboardingPrefs } from '../shared/onboarding.js';
+import { normalizeDailyGoal } from '../shared/today.js';
+import { applyGameHit, applyGameMiss } from '../shared/games-setup.js';
 import { verifyInitData } from './telegram.js';
 import { openStorage } from './db.js';
 
@@ -104,7 +107,18 @@ function publicUser(row) {
     telegramUsername: row.telegram_username,
     displayName: row.display_name,
     isGuest: Boolean(row.is_guest),
-    prefs: { front: 'both', ...prefs },
+    prefs: {
+      front: 'both',
+      dailyGoal: 5,
+      audioSpeed: 1,
+      pinyinDefault: 'both',
+      sfx: true,
+      theme: 'dark',
+      chineseLevel: 'zero',
+      onboardingDone: false,
+      firstWordLearned: false,
+      ...prefs,
+    },
     streak: row.streak || 0,
     streakFreezes: row.streak_freezes ?? STARTING_FREEZES,
     createdAt: row.created_at,
@@ -127,6 +141,7 @@ function publicCard(row) {
     repetitions: Number(row.repetitions),
     dueAt: row.due_at,
     lapses: Number(row.lapses),
+    favorite: Boolean(row.favorite),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -498,7 +513,15 @@ export async function createApp({
       challenge: { ...challenge, ...challengeProgress(challenge, daily) },
       seals: seals.map((row) => row.seal_id),
       memoryWrites: Number(fresh.memory_writes) || 0,
+      writesTotal: dailyRowsWrites(await db.all('SELECT writes FROM daily_progress WHERE user_id = ?', [userId])),
+      activityDays: (await db.all('SELECT day, cards, writes, lessons, games, quizzes FROM daily_progress WHERE user_id = ?', [userId]))
+        .filter((row) => (Number(row.cards) + Number(row.writes) + Number(row.lessons) + Number(row.games) + Number(row.quizzes)) > 0)
+        .map((row) => row.day),
     };
+  }
+
+  function dailyRowsWrites(rows) {
+    return rows.reduce((sum, row) => sum + (Number(row.writes) || 0), 0);
   }
 
   function normalizeExamples(examples) {
@@ -757,6 +780,17 @@ export async function createApp({
       try { prefs = JSON.parse(user.prefs || '{}'); } catch { prefs = {}; }
       if (body.prefs && typeof body.prefs === 'object') {
         if (body.prefs.front === 'both' || body.prefs.front === 'hanzi') prefs.front = body.prefs.front;
+        if (body.prefs.pinyinDefault === 'both' || body.prefs.pinyinDefault === 'hanzi') {
+          prefs.pinyinDefault = body.prefs.pinyinDefault;
+          prefs.front = body.prefs.pinyinDefault;
+        }
+        if (body.prefs.dailyGoal != null) prefs.dailyGoal = normalizeDailyGoal(body.prefs.dailyGoal);
+        if (body.prefs.audioSpeed === 1 || body.prefs.audioSpeed === 0.65) prefs.audioSpeed = body.prefs.audioSpeed;
+        if (typeof body.prefs.sfx === 'boolean') prefs.sfx = body.prefs.sfx;
+        if (body.prefs.theme === 'light' || body.prefs.theme === 'dark' || body.prefs.theme === 'system') {
+          prefs.theme = body.prefs.theme;
+        }
+        prefs = saveOnboardingPrefs(prefs, body.prefs);
       }
       const displayName = body.displayName ? String(body.displayName).trim().slice(0, 40) : user.display_name;
       await db.run('UPDATE users SET prefs = ?, display_name = ? WHERE id = ?', [JSON.stringify(prefs), displayName, user.id]);
@@ -864,12 +898,13 @@ export async function createApp({
       const translation = body.translation != null ? String(body.translation).trim() : card.translation;
       const notes = body.notes != null ? String(body.notes).slice(0, 2000) : card.notes;
       const examples = body.examples != null ? normalizeExamples(body.examples) : JSON.parse(card.examples || '[]');
+      const favorite = body.favorite != null ? (body.favorite ? 1 : 0) : (card.favorite ? 1 : 0);
       if (!hanzi || !translation) return send(res, 400, { error: 'Нужны иероглиф и перевод' });
       const clash = await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
       if (clash && clash.id !== card.id) return send(res, 409, { error: 'Такое слово уже есть в колоде' });
       await db.run(
-        'UPDATE cards SET hanzi = ?, pinyin = ?, translation = ?, examples = ?, notes = ?, updated_at = ? WHERE id = ? AND user_id = ?',
-        [hanzi, pinyin, translation, JSON.stringify(examples), notes, nowIso(), card.id, user.id],
+        'UPDATE cards SET hanzi = ?, pinyin = ?, translation = ?, examples = ?, notes = ?, favorite = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        [hanzi, pinyin, translation, JSON.stringify(examples), notes, favorite, nowIso(), card.id, user.id],
       );
       return send(res, 200, { card: publicCard(await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [card.id, user.id])) });
     }
@@ -881,6 +916,29 @@ export async function createApp({
       if (!card) return send(res, 404, { error: 'Карточка не найдена' });
       await db.run('DELETE FROM cards WHERE id = ? AND user_id = ?', [card.id, user.id]);
       return send(res, 200, { ok: true });
+    }
+
+    const undoMatch = pathname.match(/^\/api\/cards\/([^/]+)\/undo-review$/);
+    if (undoMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const card = await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [undoMatch[1], user.id]);
+      if (!card) return send(res, 404, { error: 'Карточка не найдена' });
+      const last = await db.get(
+        'SELECT * FROM reviews WHERE user_id = ? AND card_id = ? ORDER BY reviewed_at DESC LIMIT 1',
+        [user.id, card.id],
+      );
+      if (!last || last.prev_due_at == null) return send(res, 400, { error: 'Нечего отменять' });
+      await db.run(
+        'UPDATE cards SET ease = ?, interval_days = ?, repetitions = ?, due_at = ?, lapses = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        [last.prev_ease, last.prev_interval_days, last.prev_repetitions, last.prev_due_at, last.prev_lapses, nowIso(), card.id, user.id],
+      );
+      await db.run('DELETE FROM reviews WHERE id = ? AND user_id = ?', [last.id, user.id]);
+      const local = clockFrom(req);
+      return send(res, 200, {
+        card: publicCard(await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [card.id, user.id])),
+        stats: await statsFor(user.id, local),
+      });
     }
 
     const reviewMatch = pathname.match(/^\/api\/cards\/([^/]+)\/review$/);
@@ -904,8 +962,9 @@ export async function createApp({
         [next.ease, next.interval_days, next.repetitions, next.due_at, next.lapses, stamp, card.id, user.id],
       );
       await db.run(
-        'INSERT INTO reviews (id, user_id, card_id, rating, reviewed_at) VALUES (?, ?, ?, ?, ?)',
-        [id(), user.id, card.id, rating, stamp],
+        `INSERT INTO reviews (id, user_id, card_id, rating, reviewed_at, prev_ease, prev_interval_days, prev_repetitions, prev_due_at, prev_lapses)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id(), user.id, card.id, rating, stamp, card.ease, card.interval_days, card.repetitions, card.due_at, card.lapses],
       );
       const local = clockFrom(req, body);
       await bumpActivity(user, local);
@@ -1115,6 +1174,84 @@ export async function createApp({
       const user = await requireUser(req, res);
       if (!user) return;
       return send(res, 200, { stats: await statsFor(user.id, clock) });
+    }
+
+    if (method === 'GET' && pathname === '/api/calendar') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const month = String(url.searchParams.get('month') || clock.localDate.slice(0, 7));
+      const rows = await db.all(
+        'SELECT * FROM daily_progress WHERE user_id = ? AND day LIKE ? ORDER BY day',
+        [user.id, `${month}%`],
+      );
+      return send(res, 200, {
+        month,
+        days: rows.map((row) => ({
+          day: row.day,
+          cards: Number(row.cards) || 0,
+          writes: Number(row.writes) || 0,
+          lessons: Number(row.lessons) || 0,
+          games: Number(row.games) || 0,
+          active: (Number(row.cards) + Number(row.writes) + Number(row.lessons) + Number(row.games) + Number(row.quizzes)) > 0,
+        })),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/onboarding/complete') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      let prefs = {};
+      try { prefs = JSON.parse(user.prefs || '{}'); } catch { prefs = {}; }
+      prefs = saveOnboardingPrefs(prefs, {
+        chineseLevel: body.chineseLevel,
+        dailyGoal: body.dailyGoal,
+        onboardingDone: true,
+        firstWordLearned: Boolean(body.firstWordLearned),
+      });
+      await db.run('UPDATE users SET prefs = ? WHERE id = ?', [JSON.stringify(prefs), user.id]);
+      if (body.firstWordLearned) {
+        const word = dictionaryById.get('nihao');
+        if (word) await insertWordCard(user.id, word);
+      }
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      return send(res, 200, {
+        user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])),
+        cards: cards.map(publicCard),
+        stats: await statsFor(user.id, clockFrom(req, body)),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/game/result') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const local = clockFrom(req, body);
+      const hits = Array.isArray(body.hits) ? body.hits : [];
+      const misses = Array.isArray(body.misses) ? body.misses : [];
+      for (const item of misses) {
+        if (item?.hanzi) await recordError(user, { ...item, source: body.game || 'game' }, local);
+      }
+      for (const item of hits) {
+        const card = item?.hanzi
+          ? await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, item.hanzi])
+          : null;
+        if (!card) continue;
+        const next = applyGameHit({
+          repetitions: card.repetitions,
+          intervalDays: card.interval_days,
+        });
+        if (next.repetitions !== Number(card.repetitions) || next.mastered && !((Number(card.repetitions) >= 2) || Number(card.interval_days) >= 6)) {
+          /* a lucky hit never rewrites mastery fields */
+        }
+      }
+      await bumpActivity(user, local);
+      await addDaily(user.id, local.localDate, { games: 1, gameScore: Number(body.score) || 0 });
+      return send(res, 200, {
+        stats: await statsFor(user.id, local),
+        guarded: hits.map((item) => applyGameHit(item)),
+        flagged: misses.map((item) => applyGameMiss(item)),
+      });
     }
 
     if (method === 'GET' && pathname === '/api/sentences') {

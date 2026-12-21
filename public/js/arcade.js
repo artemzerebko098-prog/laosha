@@ -28,6 +28,39 @@ export const GAMES = [
   },
 ];
 
+export function renderArcadeSummary(state, { esc, replay = 'Сыграть ещё раз', back = 'go-games' } = {}) {
+  const missed = [];
+  const seen = new Set();
+  for (const word of state.missedWords || []) {
+    if (!word?.hanzi || seen.has(word.hanzi)) continue;
+    seen.add(word.hanzi);
+    missed.push(word);
+  }
+  const record = (state.score || 0) > 0 && (state.score || 0) >= (state.best || 0);
+  return `
+    <button class="back-link" type="button" data-action="go-games">← К играм</button>
+    <div class="summary">
+      <p class="eyebrow">итог раунда</p>
+      <h2>${state.score} ${state.score === 1 ? 'очко' : 'очков'}</h2>
+      ${record ? '<p class="record-badge">Новый рекорд</p>' : `<p class="lede">Рекорд: ${state.best || 0}</p>`}
+    </div>
+    <div class="stats">
+      <div class="stat"><b>${state.hits || 0}</b><span>верных ответов</span></div>
+      <div class="stat"><b>${state.misses || 0}</b><span>ошибок</span></div>
+    </div>
+    <div class="callout">
+      <strong>Слова к повторению</strong>
+      <p>${missed.length ? 'Эти слова лучше спокойно повторить в карточках.' : 'Ошибок в этом раунде нет. Можно сыграть ещё или вернуться к плану дня.'}</p>
+    </div>
+    <div class="stack">
+      ${missed.map((item) => `<div class="word"><span class="hanzi-sm">${esc(item.hanzi)}</span><strong>${esc(item.translation || '')}</strong><em>${esc(item.pinyin || '')}</em></div>`).join('')}
+      ${missed.length ? '<button class="primary" type="button" data-action="review-game-misses">Повторить ошибки</button>' : ''}
+      <button class="${missed.length ? 'ghost' : 'primary'}" type="button" data-action="game-start">${esc(replay)}</button>
+      <button class="ghost" type="button" data-action="share-score">Поделиться с другом</button>
+      <button class="ghost" type="button" data-action="${esc(back)}">К началу игры</button>
+    </div>`;
+}
+
 export function renderGamesLobby() {
   const muted = isMuted();
   return `

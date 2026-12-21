@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v7';
+const CACHE = 'laosha-shell-v8';
 const SHELL = [
   '/',
   '/index.html',
@@ -26,6 +26,11 @@ const SHELL = [
   '/shared/streak.js',
   '/shared/quiz.js',
   '/shared/study.js',
+  '/shared/today.js',
+  '/shared/onboarding.js',
+  '/shared/lesson-flow.js',
+  '/shared/dictionary-filters.js',
+  '/shared/games-setup.js',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

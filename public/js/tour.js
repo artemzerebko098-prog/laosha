@@ -1,23 +1,11 @@
 import { TOUR_KEY } from './config.js';
-
-const STEPS = [
-  {
-    title: 'Привет, я Лаоша',
-    text: 'Это спокойное приложение для китайского. Внизу четыре раздела: Сегодня, Уроки, Игры и Профиль. Можно нажимать карточки, кнопки и вкладки — ничего страшного не случится.',
-  },
-  {
-    title: 'Карточка открывается касанием',
-    text: 'Нажмите на карточку, чтобы перевернуть её. Переключатель сверху прячет или показывает пиньинь. Динамик читает слово, а после переворота можно оценить: снова, трудно, хорошо или легко.',
-  },
-  {
-    title: 'Сегодня — план и практика',
-    text: 'На экране «Сегодня» чайный ритуал, маршрут урока и повторение. «Мои слова» открываются отсюда и из профиля: пиньинь можно набирать без тонов.',
-  },
-  {
-    title: 'Игры, уроки и профиль',
-    text: 'Во вкладке «Игры» три мини-игры: ловля иероглифов, фонарики и маджонг-блиц. В «Уроках» короткие объяснения. В «Профиле» тема, обучение, справка и синхронизация.',
-  },
-];
+import {
+  FIRST_WORD,
+  ONBOARDING_STEPS,
+  isFirstWordCorrect,
+  shuffledFirstWordOptions,
+} from '/shared/onboarding.js';
+import { DAILY_GOALS } from '/shared/today.js';
 
 function tourDone() {
   try { return localStorage.getItem(TOUR_KEY) === '1'; } catch { return false; }
@@ -42,48 +30,164 @@ export function closeTour() {
   root.innerHTML = '';
 }
 
-export function startTour({ force = false } = {}) {
+export function startTour({ force = false, speak, onComplete } = {}) {
   if (!force && tourDone()) return;
   const root = document.getElementById('tour');
   if (!root) return;
-  let step = 0;
+
+  const session = {
+    step: 0,
+    chineseLevel: 'zero',
+    dailyGoal: 5,
+    options: shuffledFirstWordOptions(),
+    picked: null,
+    wordReady: false,
+    celebrated: false,
+  };
+
+  const finish = async (skipped = false) => {
+    markTourDone();
+    closeTour();
+    await onComplete?.({
+      skipped,
+      chineseLevel: session.chineseLevel,
+      dailyGoal: session.dailyGoal,
+      firstWordLearned: Boolean(session.celebrated || session.picked && isFirstWordCorrect(session.picked)),
+    });
+  };
 
   const paint = () => {
-    const item = STEPS[step];
-    const last = step === STEPS.length - 1;
+    const item = ONBOARDING_STEPS[session.step];
     root.hidden = false;
     root.innerHTML = `
-      <div class="tour-card" role="dialog" aria-modal="true" aria-label="Мини-обучение">
+      <div class="tour-card onboard-card" role="dialog" aria-modal="true" aria-label="Знакомство с Лаошей">
         <div class="tour-top">
-          <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+          <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша с чашкой чая">
           <div>
-            <p class="eyebrow">мини-обучение · ${step + 1} из ${STEPS.length}</p>
+            <p class="eyebrow">шаг ${session.step + 1} из ${ONBOARDING_STEPS.length}</p>
             <h3>${item.title}</h3>
           </div>
         </div>
-        <p class="lede">${item.text}</p>
+        ${stepBody(session)}
         <div class="tour-steps" aria-hidden="true">
-          ${STEPS.map((_, index) => `<i class="${index <= step ? 'on' : ''}"></i>`).join('')}
+          ${ONBOARDING_STEPS.map((_, index) => `<i class="${index <= session.step ? 'on' : ''}"></i>`).join('')}
         </div>
         <div class="tour-actions">
           <button class="ghost" type="button" data-tour="skip">Пропустить</button>
-          <button class="primary" type="button" data-tour="next">${last ? 'Понятно' : 'Дальше'}</button>
+          ${primaryButton(session)}
         </div>
       </div>`;
-    root.querySelector('[data-tour="skip"]').onclick = () => {
-      markTourDone();
-      closeTour();
-    };
-    root.querySelector('[data-tour="next"]').onclick = () => {
-      if (last) {
-        markTourDone();
-        closeTour();
+
+    root.querySelector('[data-tour="skip"]').onclick = () => finish(true);
+    root.querySelector('[data-tour="next"]')?.addEventListener('click', () => {
+      if (session.step === 3 && !session.celebrated) return;
+      if (session.step >= ONBOARDING_STEPS.length - 1) {
+        finish(false);
         return;
       }
-      step += 1;
+      session.step += 1;
       paint();
-    };
+    });
+    root.querySelectorAll('[data-level]').forEach((button) => {
+      button.onclick = () => {
+        session.chineseLevel = button.getAttribute('data-level');
+        session.step = 2;
+        paint();
+      };
+    });
+    root.querySelectorAll('[data-goal]').forEach((button) => {
+      button.onclick = () => {
+        session.dailyGoal = Number(button.getAttribute('data-goal')) || 5;
+        session.step = 3;
+        session.options = shuffledFirstWordOptions();
+        paint();
+      };
+    });
+    root.querySelector('[data-speak-first]')?.addEventListener('click', () => {
+      speak?.(FIRST_WORD.hanzi, 1);
+    });
+    root.querySelector('[data-word-ready]')?.addEventListener('click', () => {
+      session.wordReady = true;
+      paint();
+    });
+    root.querySelectorAll('[data-first-option]').forEach((button) => {
+      button.onclick = () => {
+        if (session.picked) return;
+        session.picked = button.getAttribute('data-first-option');
+        if (isFirstWordCorrect(session.picked)) session.celebrated = true;
+        paint();
+      };
+    });
+    root.querySelector('[data-word-retry]')?.addEventListener('click', () => {
+      session.picked = null;
+      session.options = shuffledFirstWordOptions();
+      paint();
+    });
   };
 
   paint();
+}
+
+function primaryButton(session) {
+  if (session.step === 0) return '<button class="primary" type="button" data-tour="next">Давай начнём</button>';
+  if (session.step === 3 && session.celebrated) return '<button class="primary" type="button" data-tour="next">Войти в Лаошу</button>';
+  return '';
+}
+
+function stepBody(session) {
+  if (session.step === 0) {
+    return `<p class="lede">Привет, я Лаоша. Помогу тебе разобраться в китайском языке шаг за шагом. Начнём с простого и будем двигаться в твоём темпе.</p>`;
+  }
+  if (session.step === 1) {
+    return `
+      <p class="lede">Ты уже изучал китайский?</p>
+      <div class="stack">
+        <button class="option" type="button" data-level="zero">Начинаю с нуля</button>
+        <button class="option" type="button" data-level="familiar">Уже знаком с китайским</button>
+      </div>`;
+  }
+  if (session.step === 2) {
+    return `
+      <p class="lede">Сколько времени готов уделять занятиям?</p>
+      <div class="stack">
+        ${[5, 10, 15].map((goal) => `<button class="option" type="button" data-goal="${goal}">${DAILY_GOALS[goal].label}</button>`).join('')}
+      </div>`;
+  }
+  if (!session.wordReady) {
+    return `
+      <p class="lede">Начнём с первого китайского слова</p>
+      <div class="first-word-card">
+        <div class="hanzi">${FIRST_WORD.hanzi}</div>
+        <div class="pinyin">${FIRST_WORD.pinyin}</div>
+        <p class="translation">${FIRST_WORD.translation}</p>
+        <button class="primary" type="button" data-speak-first>🔊 Слушать</button>
+      </div>
+      <button class="ghost" type="button" data-word-ready style="margin-top:12px">Дальше</button>`;
+  }
+  if (session.celebrated) {
+    return `
+      <div class="summary">
+        <p class="eyebrow">получилось</p>
+        <h2>Первое слово уже выучено!</h2>
+        <p class="lede">${FIRST_WORD.hanzi} · ${FIRST_WORD.pinyin} — ${FIRST_WORD.translation}. Это слово поедет с тобой в первый урок.</p>
+      </div>`;
+  }
+  return `
+    <p class="lede">Что означает ${FIRST_WORD.hanzi}?</p>
+    <div class="stack">
+      ${session.options.map((option) => {
+        let cls = 'option';
+        if (session.picked) {
+          if (option === FIRST_WORD.translation) cls += ' correct';
+          else if (option === session.picked) cls += ' wrong';
+        }
+        return `<button class="${cls}" type="button" data-first-option="${option}" ${session.picked ? 'disabled' : ''}>${option}</button>`;
+      }).join('')}
+    </div>
+    ${session.picked && !session.celebrated ? `
+      <div class="feedback-card bad">
+        <strong>Почти получилось</strong>
+        <p>${FIRST_WORD.hanzi} значит «Привет». Послушайте ещё раз и выберите верный ответ.</p>
+      </div>
+      <button class="primary" type="button" data-word-retry style="margin-top:12px">Попробовать ещё раз</button>` : ''}`;
 }

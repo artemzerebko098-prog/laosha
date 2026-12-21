@@ -303,7 +303,7 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v5/);
+    assert.match(swBody, /laosha-shell-v6/);
     assert.match(swBody, /\/js\/share\.js/);
     assert.match(swBody, /\/shared\/sentences\.js/);
 

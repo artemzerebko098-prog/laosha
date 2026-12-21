@@ -188,9 +188,9 @@ function catchDrop(state, drop) {
     const gained = pointsForHit(state.combo);
     state.score += gained;
     state.fx.bounce = 1;
-    burst(state.fx, drop.x, drop.y, '#f0c36a', 18);
+    burst(state.fx, drop.x, drop.y, '#D4A553', 18);
     popup(state.fx, drop.x, drop.y - 18, `+${gained}`);
-    if (state.combo >= 3) popup(state.fx, drop.x, drop.y - 40, `×${state.combo} комбо!`, '#ff8a6a');
+    if (state.combo >= 3) popup(state.fx, drop.x, drop.y - 40, `×${state.combo} комбо!`, '#D94E3B');
     hooks.haptic?.('success');
     sfx.catch();
     if (state.combo >= 3) sfx.combo();

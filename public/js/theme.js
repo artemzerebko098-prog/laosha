@@ -1,8 +1,8 @@
 import { THEME_KEY } from './config.js';
 
 const THEME_COLORS = {
-  dark: '#0d0d0f',
-  light: '#f3eee4',
+  dark: '#111216',
+  light: '#F7F5F0',
 };
 
 export function readTheme() {

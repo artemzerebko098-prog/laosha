@@ -161,10 +161,10 @@ function popLantern(state, lantern) {
     const gained = pointsForHit(state.combo);
     state.score += gained;
     cheer = 1;
-    burst(state.fx, lantern.x, lantern.y, '#ffd27a', 22);
-    burst(state.fx, lantern.x, lantern.y, '#ff6b4a', 10);
+    burst(state.fx, lantern.x, lantern.y, '#D4A553', 22);
+    burst(state.fx, lantern.x, lantern.y, '#D94E3B', 10);
     popup(state.fx, lantern.x, lantern.y - 16, `+${gained}`);
-    if (state.combo >= 3) popup(state.fx, lantern.x, lantern.y - 38, `×${state.combo} комбо!`, '#ff8a6a');
+    if (state.combo >= 3) popup(state.fx, lantern.x, lantern.y - 38, `×${state.combo} комбо!`, '#D94E3B');
     hooks.haptic?.('success');
     sfx.pop();
     if (state.combo >= 3) sfx.combo();

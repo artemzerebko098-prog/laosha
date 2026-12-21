@@ -10,6 +10,7 @@ import {
   waveSize,
   writeHighScore,
 } from '/shared/arcade.js';
+import { renderArcadeSummary } from './arcade.js';
 import { burst, createFx, drawFx, drawLanternBody, drawSky, popup, stepFx, themeStage } from './arcade-fx.js';
 import { sfx, unlockAudio } from './sfx.js';
 
@@ -77,7 +78,7 @@ function spawnWave(state, width) {
   state.waveId = (state.waveId || 0) + 1;
   state.waveDone = false;
   state.targetResolved = false;
-  const speed = 48 + Math.min(16, state.score * 0.08);
+  const speed = (48 + Math.min(16, state.score * 0.08)) * (state.modeSpeed || 1);
   state.drops = items.map((item, index) => ({
     ...item,
     lane: index,
@@ -196,6 +197,8 @@ function catchDrop(state, drop) {
     if (state.combo >= 3) sfx.combo();
     if (state.combo > 0 && state.combo % 4 === 0) hooks.praise?.('game');
     state.targetResolved = true;
+    state.hits = (state.hits || 0) + 1;
+    state.hitWords = [...(state.hitWords || []), state.target];
     finishWave(state);
     hooks.onHud?.();
     return;
@@ -206,6 +209,8 @@ function catchDrop(state, drop) {
   teach(state, `Это было ${drop.hanzi} — ${drop.translation}`);
   hooks.haptic?.('error');
   hooks.onMistake?.(state.target);
+  state.misses = (state.misses || 0) + 1;
+  state.missedWords = [...(state.missedWords || []), state.target];
   hooks.speak?.(state.target?.hanzi, 1);
   sfx.wrong();
   hooks.onHud?.();
@@ -225,6 +230,8 @@ function missDrop(state, drop) {
   teach(state, `Нужен был знак: ${state.target.hanzi} — ${state.target.translation}`);
   hooks.haptic?.('warning');
   hooks.onMistake?.(state.target);
+  state.misses = (state.misses || 0) + 1;
+  state.missedWords = [...(state.missedWords || []), state.target];
   sfx.miss();
   state.targetResolved = true;
   finishWave(state);
@@ -333,7 +340,13 @@ export function createCatcherSession(cards, dictionary, promptMode = 'ru', poolO
     over: false,
     score: 0,
     combo: 0,
-    hearts: 3,
+    hearts: poolOptions.hearts || 3,
+    heartsMax: poolOptions.hearts || 3,
+    modeSpeed: poolOptions.speed || 1,
+    hits: 0,
+    misses: 0,
+    hitWords: [],
+    missedWords: [],
     best: readHighScore('catcher'),
     target: null,
     teach: '',
@@ -351,7 +364,11 @@ export function startCatcherRound(state) {
   state.over = false;
   state.score = 0;
   state.combo = 0;
-  state.hearts = 3;
+  state.hearts = state.heartsMax || state.hearts || 3;
+  state.hits = 0;
+  state.misses = 0;
+  state.hitWords = [];
+  state.missedWords = [];
   state.teach = '';
   state.fx = createFx();
   const width = canvas.getBoundingClientRect().width;
@@ -450,18 +467,7 @@ export function renderCatcher(state, helpers) {
       </div>`;
   }
   if (state.over) {
-    return `
-      <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <div class="summary">
-        <p class="eyebrow">игра закончена</p>
-        <h2>${state.score} ${state.score === 1 ? 'очко' : 'очков'}</h2>
-        <p class="lede">Рекорд: ${state.best}. Чужой знак показывает свой смысл — так ошибка тоже учит.</p>
-      </div>
-      <div class="stack" style="margin-top:16px">
-        <button class="primary" type="button" data-action="game-start">Ещё раунд</button>
-        <button class="ghost" type="button" data-action="share-score">Поделиться с другом</button>
-        <button class="ghost" type="button" data-action="open-catcher">К началу игры</button>
-      </div>`;
+    return renderArcadeSummary(state, { esc, replay: 'Ещё раунд', back: 'open-catcher' });
   }
   return `
     <div class="game-shell">

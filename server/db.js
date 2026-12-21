@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS cards (
   repetitions INTEGER NOT NULL DEFAULT 0,
   due_at TEXT NOT NULL,
   lapses INTEGER NOT NULL DEFAULT 0,
+  favorite INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(user_id, hanzi),
@@ -61,7 +62,12 @@ CREATE TABLE IF NOT EXISTS reviews (
   user_id TEXT NOT NULL,
   card_id TEXT NOT NULL,
   rating TEXT NOT NULL,
-  reviewed_at TEXT NOT NULL
+  reviewed_at TEXT NOT NULL,
+  prev_ease REAL,
+  prev_interval_days REAL,
+  prev_repetitions INTEGER,
+  prev_due_at TEXT,
+  prev_lapses INTEGER
 );
 CREATE TABLE IF NOT EXISTS daily_progress (
   user_id TEXT NOT NULL,
@@ -112,6 +118,12 @@ const SQLITE_MIGRATIONS = [
   ['lesson_progress', 'opened', 'INTEGER NOT NULL DEFAULT 0'],
   ['lesson_progress', 'theory_done', 'INTEGER NOT NULL DEFAULT 0'],
   ['lesson_progress', 'opened_at', 'TEXT'],
+  ['cards', 'favorite', 'INTEGER NOT NULL DEFAULT 0'],
+  ['reviews', 'prev_ease', 'REAL'],
+  ['reviews', 'prev_interval_days', 'REAL'],
+  ['reviews', 'prev_repetitions', 'INTEGER'],
+  ['reviews', 'prev_due_at', 'TEXT'],
+  ['reviews', 'prev_lapses', 'INTEGER'],
 ];
 
 const POSTGRES_MIGRATIONS = [
@@ -122,6 +134,12 @@ const POSTGRES_MIGRATIONS = [
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_writes INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_score INTEGER',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_total INTEGER',
+  'ALTER TABLE cards ADD COLUMN IF NOT EXISTS favorite INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_ease REAL',
+  'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_interval_days REAL',
+  'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_repetitions INTEGER',
+  'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_due_at TEXT',
+  'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_lapses INTEGER',
 ];
 
 export function toPostgresSql(sql) {

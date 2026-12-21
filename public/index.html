@@ -15,6 +15,9 @@
     (function () {
       try {
         var theme = localStorage.getItem('laosha.theme');
+        if (theme === 'system') {
+          theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        }
         if (theme !== 'light' && theme !== 'dark') theme = 'dark';
         document.documentElement.setAttribute('data-theme', theme);
         document.documentElement.style.colorScheme = theme;
@@ -52,9 +55,6 @@
           <button class="pill streak-pill" type="button" id="header-streak" data-action="explain-streak" aria-label="Серия дней" title="Серия дней">🔥 <b>0</b></button>
           <button class="pill freeze-pill" type="button" id="header-freezes" data-action="explain-freeze" aria-label="Чашка-оберег" title="Чашка-оберег">☕ <b>1</b></button>
         </div>
-        <button class="icon-btn header-share" type="button" data-action="share-app" aria-label="Поделиться приложением">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="2.2"/><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M8.1 10.8 15.9 6.4M8.1 13.2l7.8 4.4"/></svg>
-        </button>
       </header>
       <main id="view" class="view"></main>
       <nav class="tabbar" aria-label="Разделы">
@@ -66,6 +66,10 @@
         <button type="button" data-nav="lessons">
           <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5.5h9.2A3.3 3.3 0 0 1 17.5 8.8V19H8.3A3.3 3.3 0 0 0 5 22.3V5.5Z"/><path d="M5 5.5A3.3 3.3 0 0 1 8.3 2.2H17.5v6.6"/></svg></span>
           <span>Уроки</span>
+        </button>
+        <button type="button" data-nav="practice">
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M8 10h8M8 14h5"/></svg></span>
+          <span>Практика</span>
         </button>
         <button type="button" data-nav="games">
           <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="8" width="17" height="10.5" rx="3.2"/><path d="M8 13.2h3.2M9.6 11.6v3.2"/><circle cx="15.4" cy="12.2" r="0.7"/><circle cx="17.2" cy="14.2" r="0.7"/></svg></span>

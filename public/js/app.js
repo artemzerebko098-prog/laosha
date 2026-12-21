@@ -1,7 +1,30 @@
 import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/shared/pinyin.js';
 import { previewLabels } from '/shared/srs.js';
 import { checkSentence as sentenceMatches, dealTiles } from '/shared/sentences.js';
-import { dailyPlan, teaSteps } from '/shared/progress.js';
+import { dailyPlan, teaSteps, uniqueHanziCount } from '/shared/progress.js';
+import {
+  dailyGoalPlan,
+  greetingForHour,
+  nextUnfinishedStep,
+  remainingMinutes,
+  resolveTodayState,
+  todayCopy,
+  todayRoute,
+} from '/shared/today.js';
+import { DICTIONARY_FILTERS, filterDictionaryCards } from '/shared/dictionary-filters.js';
+import {
+  createLessonFlow,
+  groupLessonsByChapter,
+  introSentences,
+  lessonProgressRatio,
+  lessonVisualState,
+  listenItems,
+  nextLessonStage,
+  quickCheckForLesson,
+  toneCurvePath,
+  vocabPages,
+} from '/shared/lesson-flow.js';
+import { cardsForGameSource, GAME_MODES, GAME_SOURCES, gameModeById } from '/shared/games-setup.js';
 import {
   answersInOriginalOrder,
   isCorrectPick,
@@ -22,7 +45,7 @@ import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, praise } from './mascot.js';
 import { CONTACTS } from './config.js';
 import { copyAppLink, scoreShareText, shareApp } from './share.js';
-import { applyTheme, readTheme, toggleTheme } from './theme.js';
+import { applyTheme, readTheme, readThemePref, setThemePref, watchSystemTheme } from './theme.js';
 import { closeTour, resetTourFlag, shouldShowTour, startTour } from './tour.js';
 import {
   animateCurrentStrokes, mountHandwriting, peekCharacter, practiceItems, renderHandwriting, unmountHandwriting,
@@ -37,7 +60,7 @@ import {
 import {
   createMahjongSession, mountMahjong, refreshMahjongHud, renderMahjong, startMahjongRound, unmountMahjong,
 } from './mahjong.js';
-import { isMuted, toggleMuted, unlockAudio } from './sfx.js';
+import { isMuted, setMuted, toggleMuted, unlockAudio } from './sfx.js';
 
 const tg = window.Telegram?.WebApp;
 const view = document.getElementById('view');
@@ -62,6 +85,10 @@ const state = {
   sentences: null,
   wordFilter: 'all',
   wordQuery: '',
+  wordDetail: null,
+  lessonFlow: null,
+  gameSetup: { source: 'studied', mode: 'normal', gameId: null },
+  practiceFrom: 'practice',
   verification: 'off',
   write: null,
   game: null,
@@ -76,20 +103,21 @@ const state = {
 const SUB = {
   today: 'план на сегодня',
   study: 'план на сегодня',
+  practice: 'тренировка и словарь',
   review: 'карточки',
-  quiz: 'быстрый квиз',
+  quiz: 'быстрый тест',
   builder: 'сборка предложений',
   write: 'прописи',
-  games: 'праздничная аркада',
+  games: 'закрепление в игре',
   catcher: 'ловит иероглифы',
   lanterns: 'лопай фонарики',
   mahjong: 'маджонг-блиц',
-  words: 'ваша колода',
+  words: 'мой словарь',
   lessons: 'короткие шаги',
   lesson: 'урок',
   lessonQuiz: 'зачёт урока',
   errors: 'работа над ошибками',
-  profile: 'синхронизация',
+  profile: 'результаты и настройки',
   faq: 'вопросы и контакты',
 };
 
@@ -108,7 +136,7 @@ const FAQ = [
   },
   {
     q: 'Можно ли добавить слово без тонов?',
-    a: 'Да. На экране «Сегодня» или в профиле откройте «Мои слова», нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
+    a: 'Да. Во вкладке «Практика» откройте «Мой словарь», нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
   },
   {
     q: 'Как синхронизировать колоду?',
@@ -214,6 +242,8 @@ async function refreshAll() {
   state.errors = errors.errors || [];
   state.seals = me.stats?.seals || [];
   if (me.user.prefs?.front) state.front = me.user.prefs.front;
+  if (me.user.prefs?.pinyinDefault) state.front = me.user.prefs.pinyinDefault;
+  if (typeof me.user.prefs?.sfx === 'boolean') setMuted(!me.user.prefs.sfx);
   updateBadge();
 }
 
@@ -288,16 +318,31 @@ function updateBadge() {
 }
 
 function greeting() {
-  const hour = new Date().getHours();
-  if (hour < 12) return 'Доброе утро';
-  if (hour < 18) return 'Добрый день';
-  return 'Добрый вечер';
+  return greetingForHour(new Date().getHours());
+}
+
+function dailyGoal() {
+  return state.user?.prefs?.dailyGoal || 5;
+}
+
+function audioRate(fallback = 1) {
+  const pref = Number(state.user?.prefs?.audioSpeed);
+  if (fallback !== 1) return fallback;
+  return pref === 0.65 ? 0.65 : 1;
+}
+
+function practiceBack() {
+  return state.practiceFrom === 'today' ? 'go-study' : 'go-practice';
+}
+
+function practiceBackLabel() {
+  return state.practiceFrom === 'today' ? '← На сегодня' : '← К практике';
 }
 
 function setFront(front) {
   state.front = front;
   localStorage.setItem('laosha.front', front);
-  api('/api/me', { method: 'PATCH', body: { prefs: { front } } }).catch(() => {});
+  api('/api/me', { method: 'PATCH', body: { prefs: { front, pinyinDefault: front } } }).catch(() => {});
 }
 
 function frontToggle() {
@@ -388,109 +433,154 @@ function teaSegClass(done, current) {
   return '';
 }
 
-function renderToday() {
-  const due = dueCards().length;
-  const total = state.cards.length;
+function todayModel() {
   const stats = state.stats || {};
-  const lesson = nextLesson();
-  const fresh = (stats.lessonsCompleted || 0) === 0;
-  const tea = stats.tea || teaSteps(stats.daily);
-  const errors = state.errors.length;
-  const challenge = stats.challenge;
-  const plan = dailyPlan(stats.daily, challenge);
-  const knowledge = stats.knowledge || knowledgeProgress(state.cards);
-  const action = todayPrimaryAction({
-    lessons: state.lessons,
-    cards: state.cards,
-    daily: stats.daily || {},
+  const daily = stats.daily || {};
+  const goal = dailyGoal();
+  const stateId = resolveTodayState({
+    lessonsCompleted: stats.lessonsCompleted || 0,
+    daily,
+    dailyGoal: goal,
   });
-  const cardsDone = tea.cards >= tea.cardsGoal;
-  const writesDone = tea.writes >= tea.writesGoal;
-  const miniDone = tea.mini >= tea.miniGoal;
-  const courseDone = stats.lessonsCompleted || 0;
-  const courseTotal = stats.lessonsTotal || state.lessons.length || 8;
-  const cta = action.kind === 'consolidate'
-    ? `<button class="primary hero-cta" type="button" data-action="start-review">Закрепить ${action.wordCount} ${plural(action.wordCount, 'слово', 'слова', 'слов')} из урока 1</button>
-       <button class="ghost hero-cta" type="button" data-lesson="${esc(action.lesson.id)}">${esc(action.secondaryLabel)}</button>`
-    : action.lesson
-      ? `<button class="primary hero-cta" type="button" data-lesson="${esc(action.lesson.id)}">${esc(action.primaryLabel)}</button>`
-      : '';
+  const lesson = nextLesson();
+  const due = dueCards().length;
+  const remaining = remainingMinutes({
+    daily,
+    goal,
+    due,
+    hasLesson: Boolean(lesson && !lesson.completed),
+  });
+  const wordCount = Math.max(state.cards.length, 9);
+  const copy = todayCopy(stateId, {
+    wordCount: stats.lessonsCompleted === 1 ? 9 : wordCount,
+    greeting: greeting(),
+    remaining,
+  });
+  const route = todayRoute({
+    state: stateId,
+    due,
+    daily,
+    dailyGoal: goal,
+    nextLesson: lesson,
+    lesson1Words: 9,
+  });
+  return { stateId, copy, route, remaining, lesson, due, daily, goal };
+}
+
+function routeButtons(route) {
+  return `
+    <div class="today-route">
+      ${route.map((row) => `
+        <button class="plan-row ${row.done ? 'done' : ''}" type="button" ${row.action ? `data-today-step="${esc(row.action)}" data-lesson-id="${esc(row.lessonId || '')}"` : 'disabled'}>
+          <strong>${esc(row.title)}${row.done ? ' ✅' : ''}</strong>
+          <span>${esc(row.done ? 'Выполнено' : `${row.detail} →`)}</span>
+        </button>`).join('')}
+    </div>`;
+}
+
+function renderToday() {
+  const model = todayModel();
+  const stats = state.stats || {};
+  if (model.stateId === 1) {
+    const lesson = state.lessons.find((item) => item.number === 1) || model.lesson;
+    return `
+      <section class="hero-card today-welcome">
+        <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+        <div class="hero-copy">
+          <p class="eyebrow">${esc(model.copy.kicker)}</p>
+          <h2>Привет, я рядом</h2>
+          <p class="lede">Короткий первый урок — и китайский уже начнёт звучать знакомо.</p>
+        </div>
+      </section>
+      <section class="today-hero-card">
+        <p class="eyebrow">сегодня</p>
+        <h2>${esc(model.copy.title)}</h2>
+        <button class="primary" type="button" data-lesson="${esc(lesson?.id || 'tones')}">${esc(model.copy.cta)}</button>
+      </section>
+      <section class="learn-today">
+        <p class="eyebrow">сегодня ты научишься</p>
+        <ul>
+          ${model.copy.bullets.map((item) => `<li>${esc(item)}</li>`).join('')}
+        </ul>
+      </section>`;
+  }
+  if (model.stateId === 4) {
+    const daily = model.daily;
+    return `
+      <section class="hero-card">
+        <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+        <div class="hero-copy">
+          <p class="eyebrow">${esc(model.copy.kicker)}</p>
+          <h2>${esc(model.copy.title)}</h2>
+          <p class="lede">Увидимся завтра. Сегодня ты повторил ${daily.cards || 0} ${plural(daily.cards || 0, 'слово', 'слова', 'слов')}, прошёл ${daily.lessons || 0} ${plural(daily.lessons || 0, 'урок', 'урока', 'уроков')} и написал ${daily.writes || 0} ${plural(daily.writes || 0, 'иероглиф', 'иероглифа', 'иероглифов')}.</p>
+        </div>
+      </section>
+      <div class="stack">
+        <button class="ghost" type="button" data-action="go-practice">Ещё немного позаниматься</button>
+        <button class="ghost" type="button" data-action="go-games">Поиграть</button>
+        <button class="ghost" type="button" data-action="go-profile">Посмотреть прогресс</button>
+      </div>`;
+  }
+  const next = nextUnfinishedStep(model.route);
+  const ctaAction = model.stateId === 2 ? 'start-review' : (next?.action || 'start-review');
   return `
     <section class="hero-card">
       <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
       <div class="hero-copy">
-        <p class="eyebrow">${esc(greeting())}</p>
-        <h2>Завари чай</h2>
-        <p class="lede">${fresh ? 'Сначала тоны и пиньинь. Слова попадут в колоду после зачёта.' : 'Три спокойных шага дня: карточки, прописи и мини-практика.'}</p>
-        <div class="tea-bar" role="img" aria-label="План дня: ${tea.filled || 0} из 3">
-          <i class="tea-seg ${teaSegClass(cardsDone, !cardsDone)}"></i>
-          <i class="tea-seg ${teaSegClass(writesDone, cardsDone && !writesDone)}"></i>
-          <i class="tea-seg ${teaSegClass(miniDone, cardsDone && writesDone && !miniDone)}"></i>
-        </div>
-        <div class="tea-steps">
-          ${plan.rows.filter((row) => row.id !== 'challenge').map((row) => `
-            <button class="plan-row ${row.done ? 'done' : ''}" type="button" data-action="${esc(row.action)}">
-              <strong>${esc(row.title)}</strong>
-              <span>${esc(row.detail)}</span>
-            </button>`).join('')}
-        </div>
+        <p class="eyebrow">${esc(model.copy.kicker)}</p>
+        <h2>${esc(model.stateId === 2 ? model.copy.title : greeting())}</h2>
+        <p class="lede">${model.stateId === 3
+          ? `${stats.streak || 0} ${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд · осталось около ${model.remaining} мин`
+          : 'Закрепим слова первого урока спокойным маршрутом.'}</p>
       </div>
     </section>
-    <section class="progress-stack">
-      <div class="progress-card">
-        <p class="eyebrow">прогресс курса</p>
-        <strong>${courseDone} из ${courseTotal} уроков</strong>
-        ${progressLine(courseTotal ? courseDone / courseTotal : 0)}
-      </div>
-      <div class="progress-card">
-        <p class="eyebrow">прогресс знаний</p>
-        <strong>${knowledge.total} ${plural(knowledge.total, 'слово', 'слова', 'слов')} в колоде</strong>
-        <p class="meta">Новые: ${knowledge.new} · учатся: ${knowledge.learning} · закрепились: ${knowledge.mastered} · пора повторить: ${knowledge.due}</p>
-        ${progressLine(knowledge.total ? knowledge.mastered / knowledge.total : 0)}
-      </div>
-      <div class="progress-card">
-        <p class="eyebrow">прогресс дня</p>
-        <strong>${tea.filled || 0} из 3 шагов</strong>
-        ${progressLine((tea.filled || 0) / 3)}
-      </div>
+    ${routeButtons(model.route)}
+    <button class="primary hero-cta" type="button" data-today-step="${esc(ctaAction)}" data-lesson-id="${esc(next?.lessonId || model.lesson?.id || '')}">${esc(model.copy.cta)}</button>`;
+}
+
+function practiceCountLabel(kind) {
+  const due = dueCards().length;
+  const chars = uniqueHanziCount(state.cards);
+  if (kind === 'review') return due ? `${due} ${plural(due, 'слово', 'слова', 'слов')} к повторению` : 'Пока нет слов к повторению';
+  if (kind === 'cards') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} в колоде`;
+  if (kind === 'dict') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} в словаре`;
+  if (kind === 'write') return `${chars} ${plural(chars, 'доступный знак', 'доступных знака', 'доступных знаков')}`;
+  if (kind === 'builder') return state.cards.length ? 'фразы из изученных слов' : 'сначала пройдите урок';
+  if (kind === 'quiz') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} для проверки`;
+  if (kind === 'errors') return `${state.errors.length} ${plural(state.errors.length, 'слово', 'слова', 'слов')} на разбор`;
+  return '';
+}
+
+function renderPractice() {
+  const cards = [
+    { action: 'start-review', icon: '🔁', title: 'Повторение', text: 'Слова, которые пора освежить в памяти.', count: practiceCountLabel('review') },
+    { action: 'start-flashcards', icon: '🃏', title: 'Карточки', text: 'Свободная тренировка всей колоды.', count: practiceCountLabel('cards') },
+    { action: 'open-words', icon: '📘', title: 'Мой словарь', text: 'Поиск, добавление и правка своих слов.', count: practiceCountLabel('dict') },
+    { action: 'start-write', icon: '✍️', title: 'Прописи', text: 'Пишите иероглиф черта за чертой.', count: practiceCountLabel('write') },
+    { action: 'start-builder', icon: '🧩', title: 'Сборка предложений', text: 'Грамматика и порядок слов в живых фразах.', count: practiceCountLabel('builder') },
+    { action: 'start-quiz', icon: '⚡', title: 'Быстрый тест', text: 'Короткая проверка, что уже держится в памяти.', count: practiceCountLabel('quiz') },
+    { action: 'start-errors', icon: '🛠️', title: 'Работа над ошибками', text: 'Точечная тренировка слов, которые недавно не получились.', count: practiceCountLabel('errors') },
+  ];
+  return `
+    <section class="route-head">
+      <p class="eyebrow">практика</p>
+      <h2>Инструменты на каждый день</h2>
+      <p class="lede">Здесь живут повторение, словарь и спокойные тренажёры. План дня остаётся на экране «Сегодня».</p>
     </section>
-    ${stats.welcomeBack ? `
-      <div class="callout welcome-back">
-        <strong>Разминка на 60 секунд</strong>
-        <p>Вы вернулись после паузы. Короткий квиз или две прописи — и можно спокойно продолжать.</p>
-        <button class="ghost" type="button" data-action="start-quiz">Размяться</button>
-      </div>` : ''}
-    ${cta}
-    <div class="plan-grid">
-      ${challenge ? `
-        <button class="mode challenge-card" type="button" data-action="${esc(plan.rows.find((row) => row.id === 'challenge')?.action || 'start-quiz')}">
-          <strong>Вызов дня</strong>
-          <span>${esc(challenge.title)}</span>
-          <em>${challenge.done ? 'Готово · маленький знак дня ваш' : `${challenge.current || 0} / ${challenge.goal}`}</em>
-          <span>${esc(plan.rows.find((row) => row.id === 'challenge')?.hint || '')}</span>
-        </button>` : ''}
-      <button class="mode" type="button" data-action="start-review" ${due ? '' : 'disabled'}>
-        <strong>${due ? `Пора повторить ${due} ${plural(due, 'слово', 'слова', 'слов')}` : 'Пока нечего повторять'}</strong>
-        <span>${due ? 'Лаоша выбрал слова, которые стоит освежить в памяти.' : 'Сейчас нет карточек к повторению.'}</span>
-        ${due ? '<em class="mode-cta">Начать повторение</em>' : ''}
-      </button>
-      ${errors ? `
-        <button class="mode" type="button" data-action="start-errors">
-          <strong>Работа над ошибками (${errors})</strong>
-          <span>Слова, которые недавно не получились в квизе, прописях, фразах или играх.</span>
-        </button>` : ''}
-    </div>
-    ${practiceScopeBar()}
-    ${frontToggle()}
-    <div class="trainer-pills">
-      ${due ? `<button class="chip" type="button" data-action="start-review">Карточки</button>` : ''}
-      <button class="chip" type="button" data-action="start-quiz">Быстрый квиз</button>
-      <button class="chip" type="button" data-action="start-builder">Сборка предложений</button>
-      <button class="chip" type="button" data-action="start-write">Прописи</button>
-      <button class="chip" type="button" data-action="open-words">Мои слова · ${total}</button>
-      ${fresh ? `<button class="chip" type="button" data-action="add-starter">Стартовый набор</button>` : ''}
-    </div>
-    <p class="meta streak-line">${stats.streak || 0} ${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд · чашек-оберегов: ${stats.streakFreezes || 0}</p>`;
+    <div class="practice-cards">
+      ${cards.map((card) => `
+        <article class="practice-card">
+          <div class="practice-card-top">
+            <span class="practice-icon" aria-hidden="true">${card.icon}</span>
+            <div>
+              <strong>${esc(card.title)}</strong>
+              <p>${esc(card.text)}</p>
+              <em>${esc(card.count)}</em>
+            </div>
+          </div>
+          <button class="primary" type="button" data-action="${esc(card.action)}">Начать</button>
+        </article>`).join('')}
+    </div>`;
 }
 
 function renderStudy() {
@@ -521,15 +611,15 @@ function renderReview() {
   const session = state.review;
   if (!session || !session.queue.length) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
       <div class="summary">
         <p class="eyebrow">сессия закончена</p>
         <h2>${session?.reviewed ? 'Хорошая работа' : 'Колода спокойна'}</h2>
         <p class="lede">${session?.reviewed ? `Повторено ${session.reviewed} ${plural(session.reviewed, 'карточка', 'карточки', 'карточек')}. Следующий срок уже записан.` : 'Сейчас нет карточек к повторению.'}</p>
       </div>
       <div class="stack" style="margin-top:18px">
-        <button class="primary" type="button" data-action="go-study">Вернуться</button>
-        <button class="ghost" type="button" data-action="start-quiz">Быстрый квиз</button>
+        <button class="primary" type="button" data-action="${practiceBack()}">Вернуться</button>
+        <button class="ghost" type="button" data-action="start-quiz">Быстрый тест</button>
       </div>`;
   }
   const card = currentCard();
@@ -540,13 +630,17 @@ function renderReview() {
     lapses: card.lapses,
   });
   const done = session.reviewed;
+  const remaining = session.queue.length;
   const total = session.reviewed + session.queue.length;
   const showPinyinFront = state.front === 'both';
   return `
-    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
     ${comboHtml()}
     ${progressLine(done / Math.max(total, 1))}
-    <p class="meta">${done + 1} из ${total}</p>
+    <div class="row" style="justify-content:space-between;margin:6px 0 8px">
+      <p class="meta">Осталось ${remaining} ${plural(remaining, 'карточка', 'карточки', 'карточек')}</p>
+      <button class="chip ${card.favorite ? 'on' : ''}" type="button" data-fav-card="${esc(card.id)}">${card.favorite ? '★ В избранном' : '☆ В избранное'}</button>
+    </div>
     ${frontToggle()}
     <div class="card-stage">
       <div class="flip ${session.flipped ? 'is-flipped' : ''}" data-flip>
@@ -563,12 +657,17 @@ function renderReview() {
         </div>
       </div>
     </div>
+    <div class="row flash-tools">
+      <button class="ghost" type="button" data-action="undo-review" ${session.last ? '' : 'disabled'}>Отменить оценку</button>
+      <button class="ghost" type="button" data-write-hanzi="${esc(card.hanzi)}">Написать иероглиф</button>
+    </div>
     <div class="ratings" ${session.flipped ? '' : 'hidden'}>
       <button class="rate again" type="button" data-rate="again"><b>Снова</b><span>${esc(labels.again)}</span></button>
       <button class="rate hard" type="button" data-rate="hard"><b>Трудно</b><span>${esc(labels.hard)}</span></button>
       <button class="rate good" type="button" data-rate="good"><b>Хорошо</b><span>${esc(labels.good)}</span></button>
       <button class="rate easy" type="button" data-rate="easy"><b>Легко</b><span>${esc(labels.easy)}</span></button>
     </div>
+    <button class="ghost" style="margin-top:12px" type="button" data-action="finish-review">Завершить и сохранить</button>
     <p class="hint-keys kbd">Пробел — перевернуть, 1–4 — оценка</p>`;
 }
 
@@ -582,7 +681,7 @@ function renderQuiz() {
   if (!quiz) return '';
   if (quiz.empty) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
       ${practiceScopeBar()}
       ${emptyPracticeState()}`;
   }
@@ -590,7 +689,7 @@ function renderQuiz() {
     const pct = Math.round((quiz.score / quiz.questions.length) * 100);
     const missCount = quiz.misses.length;
     return `
-      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
       <div class="summary">
         <p class="eyebrow">квиз закончен</p>
         <h2>${quiz.score} из ${quiz.questions.length}</h2>
@@ -609,7 +708,7 @@ function renderQuiz() {
     'hanzi-py': 'Какой пиньинь у этого иероглифа?',
   };
   return `
-    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
     ${comboHtml()}
     ${progressLine(quiz.index / quiz.questions.length)}
     <p class="meta">${quiz.index + 1} из ${quiz.questions.length}</p>
@@ -641,14 +740,14 @@ function renderBuilder() {
   if (!b) return '<p class="empty">Собираю фразы…</p>';
   if (b.empty) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
       <p class="eyebrow">сборка предложений</p>
       ${practiceScopeBar()}
       ${emptyPracticeState()}`;
   }
   const lessons = state.sentences?.lessons || [];
   return `
-    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
     ${comboHtml()}
     <p class="eyebrow">сборка предложений</p>
     ${practiceScopeBar()}
@@ -679,9 +778,7 @@ function filteredWords() {
   const raw = state.wordQuery.trim();
   const q = raw.toLowerCase();
   const plain = plainPinyin(raw);
-  return state.cards.filter((card) => {
-    if (state.wordFilter === 'due' && !isDue(card)) return false;
-    if (state.wordFilter === 'new' && card.repetitions !== 0) return false;
+  return filterDictionaryCards(state.cards, state.wordFilter).filter((card) => {
     if (!q) return true;
     if (card.hanzi.includes(raw)) return true;
     if (card.translation.toLowerCase().includes(q)) return true;
@@ -693,28 +790,26 @@ function filteredWords() {
 function wordRows(cards) {
   if (!cards.length) return '<p class="empty">Здесь пока пусто. Добавьте слово или возьмите его из урока.</p>';
   return cards.map((card) => `
-    <button class="word" type="button" data-edit="${esc(card.id)}">
+    <button class="word" type="button" data-word-detail="${esc(card.id)}">
       <span class="hanzi-sm">${esc(card.hanzi)}</span>
       <strong>${esc(card.translation)}</strong>
-      <em>${esc(card.pinyin)}${isDue(card) ? ' · к повторению' : ''}</em>
+      <em>${esc(card.pinyin)}${card.favorite ? ' · избранное' : ''}${isDue(card) ? ' · к повторению' : ''}</em>
     </button>`).join('');
 }
 
 function renderWords() {
-  const back = state.wordsFrom === 'profile' ? 'go-profile' : 'go-study';
-  const backLabel = state.wordsFrom === 'profile' ? '← К профилю' : '← На сегодня';
+  const back = state.wordsFrom === 'profile' ? 'go-profile' : 'go-practice';
+  const backLabel = state.wordsFrom === 'profile' ? '← К профилю' : '← К практике';
   return `
     <button class="back-link" type="button" data-action="${back}">${backLabel}</button>
     <div class="row">
-      <h2 class="grow">Мои слова</h2>
+      <h2 class="grow">Мой словарь</h2>
       <button class="ghost" type="button" data-action="add-word">Добавить</button>
     </div>
     <p class="lede">Ищите по иероглифу, пиньиню или переводу. Новое слово можно набрать без тонов.</p>
     <input class="search" id="word-search" value="${esc(state.wordQuery)}" placeholder="你好, nihao или привет" autocomplete="off">
-    <div class="filters">
-      <button class="chip ${state.wordFilter === 'all' ? 'on' : ''}" type="button" data-filter="all">Все</button>
-      <button class="chip ${state.wordFilter === 'due' ? 'on' : ''}" type="button" data-filter="due">К повторению</button>
-      <button class="chip ${state.wordFilter === 'new' ? 'on' : ''}" type="button" data-filter="new">Новые</button>
+    <div class="filters dict-filters">
+      ${DICTIONARY_FILTERS.map((item) => `<button class="chip ${state.wordFilter === item.id ? 'on' : ''}" type="button" data-filter="${item.id}">${esc(item.label)}</button>`).join('')}
     </div>
     <div class="word-list" id="word-list">${wordRows(filteredWords())}</div>`;
 }
@@ -722,30 +817,36 @@ function renderWords() {
 function renderLessons() {
   const done = state.lessons.filter((lesson) => lesson.completed).length;
   const current = nextLesson();
+  const chapters = groupLessonsByChapter(state.lessons);
   return `
     <section class="route-head">
       <p class="eyebrow">уроки</p>
-      <h2>Маршрут</h2>
-      <p class="lede">Сначала смысл, потом шпаргалка, потом слова в повторение. Пройдено ${done} из ${state.lessons.length}.</p>
+      <h2>Маршрут курса</h2>
+      <p class="lede">Четыре спокойные главы. Пройдено ${done} из ${state.lessons.length}.</p>
     </section>
-    <ol class="route-map">
-      ${state.lessons.map((lesson, index) => {
-        const isCurrent = Boolean(current && lesson.id === current.id && !lesson.completed);
-        const stateClass = lesson.completed ? 'done' : isCurrent ? 'current' : 'upcoming';
-        const mark = lesson.completed ? '✓' : String(lesson.number);
-        const words = lesson.vocabCount || 0;
-        const actionLabel = lessonButtonLabel(lesson, lesson);
-        return `
-        <li class="route-station ${stateClass} ${index % 2 ? 'alt' : ''}">
-          ${isCurrent ? '<img class="station-mascot" src="/images/laosha-avatar.jpg" alt="">' : ''}
-          <button class="route-node" type="button" data-lesson="${esc(lesson.id)}" aria-label="Урок ${lesson.number}: ${esc(lesson.title)}">${mark}</button>
-          <button class="route-copy" type="button" data-lesson="${esc(lesson.id)}">
-            <strong>${esc(lesson.title)}</strong>
-            <span>${esc(actionLabel)} · ${lesson.completed ? 'пройден' : `${words} ${plural(words, 'слово', 'слова', 'слов')}`} · ${lesson.minutes} мин</span>
-          </button>
-        </li>`;
-      }).join('')}
-    </ol>`;
+    ${chapters.map((chapter) => `
+      <section class="chapter-block">
+        <p class="eyebrow">${esc(chapter.title)}</p>
+        <ol class="route-map">
+          ${chapter.lessons.map((lesson, index) => {
+            const visual = lessonVisualState(lesson, { currentId: current?.id });
+            const stateClass = visual === 'completed' ? 'done' : visual === 'current' ? 'current' : visual === 'in-progress' ? 'progressing' : 'upcoming';
+            const mark = lesson.completed ? '✓' : String(lesson.number);
+            const words = lesson.vocabCount || 0;
+            const actionLabel = lessonButtonLabel(lesson, lesson);
+            return `
+            <li class="route-station ${stateClass} ${index % 2 ? 'alt' : ''}">
+              ${visual === 'current' ? '<img class="station-mascot" src="/images/laosha-avatar.jpg" alt="">' : ''}
+              <button class="route-node" type="button" data-lesson="${esc(lesson.id)}" aria-label="Урок ${lesson.number}: ${esc(lesson.title)}">${mark}</button>
+              <button class="route-copy" type="button" data-lesson="${esc(lesson.id)}">
+                <strong>${esc(lesson.title)}</strong>
+                <span>${esc(actionLabel)} · ${lesson.completed ? 'пройден' : `${words} ${plural(words, 'слово', 'слова', 'слов')}`} · ${lesson.minutes} мин</span>
+                ${visual === 'in-progress' ? progressLine(lesson.theoryDone ? 0.7 : 0.35) : ''}
+              </button>
+            </li>`;
+          }).join('')}
+        </ol>
+      </section>`).join('')}`;
 }
 
 function renderSection(section) {
@@ -780,34 +881,125 @@ function renderSection(section) {
   return '';
 }
 
+function toneNumber(py) {
+  const marked = String(py || '');
+  if (/[āēīōūǖ]/.test(marked)) return 1;
+  if (/[áéíóúǘ]/.test(marked)) return 2;
+  if (/[ǎěǐǒǔǚ]/.test(marked)) return 3;
+  if (/[àèìòùǜ]/.test(marked)) return 4;
+  return 0;
+}
+
+function toneCurveSvg(tone) {
+  return `<svg class="tone-curve" viewBox="0 0 96 88" aria-hidden="true"><path d="${toneCurvePath(tone)}" /></svg>`;
+}
+
+function cheatSheetHtml(lesson) {
+  return `
+    <div class="cheat-sheet" ${state.lessonFlow?.cheatOpen ? '' : 'hidden'}>
+      <div class="cheat-sheet-card">
+        <div class="row">
+          <h3 class="grow">Шпаргалка урока</h3>
+          <button class="ghost" type="button" data-action="toggle-cheat">Закрыть</button>
+        </div>
+        <div class="prose">${lesson.sections.map(renderSection).join('')}</div>
+        <h3>Фразы для сборки</h3>
+        <div class="stack">
+          ${lesson.sentences.map((sentence) => `<div class="callout"><strong>${esc(sentence.ru)}</strong><p>${esc(sentence.tiles.map((tile) => tile.zh).join(' '))} · ${esc(sentence.tiles.map((tile) => tile.py).join(' '))}</p></div>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
 function renderLesson() {
   const lesson = state.lesson;
   if (!lesson) return '<p class="empty">Открываю урок…</p>';
+  if (!state.lessonFlow || state.lessonFlow.lessonId !== lesson.id) state.lessonFlow = createLessonFlow(lesson);
+  const flow = state.lessonFlow;
+  const check = quickCheckForLesson(lesson);
+  let body = '';
+  if (flow.stage === 'intro') {
+    body = `
+      <p class="eyebrow">коротко о главном</p>
+      ${introSentences(lesson).map((text) => `<p class="lead">${esc(text)}</p>`).join('')}
+      <button class="primary" type="button" data-action="lesson-next">Слушать примеры</button>`;
+  } else if (flow.stage === 'listen') {
+    const items = listenItems(lesson);
+    body = `
+      <p class="eyebrow">слушай и повторяй</p>
+      <div class="listen-grid">
+        ${items.map((item) => {
+          const tone = item.kind === 'tone' ? toneNumber(item.py) : null;
+          return `
+            <article class="listen-card">
+              ${tone != null ? toneCurveSvg(tone) : ''}
+              <div class="hanzi small">${esc(item.zh)}</div>
+              <div>${pyHtml(item.py)}</div>
+              <p class="meta">${esc(item.ru || item.contour || '')}</p>
+              <button class="chip" type="button" data-speak-text="${esc(item.zh)}">🔊 Слушать</button>
+            </article>`;
+        }).join('')}
+      </div>
+      <button class="primary" type="button" data-action="lesson-next">Проверить себя</button>`;
+  } else if (flow.stage === 'check') {
+    body = `
+      <p class="eyebrow">быстрая проверка</p>
+      <h3>${esc(check.q)}</h3>
+      <div class="stack" style="margin-top:12px">
+        ${check.options.map((option) => {
+          const label = typeof option === 'object' ? option.text || option.id : option;
+          let cls = 'option';
+          if (flow.checkPicked != null) {
+            if (label === check.correct) cls += ' correct';
+            else if (label === flow.checkPicked) cls += ' wrong';
+          }
+          return `<button class="${cls}" type="button" data-lesson-check="${esc(label)}" ${flow.checkPicked != null ? 'disabled' : ''}>${esc(label)}</button>`;
+        }).join('')}
+      </div>
+      ${flow.checkPicked != null ? `<div class="feedback-card ${flow.checkOk ? 'ok' : 'bad'}"><strong>${flow.checkOk ? 'Верно' : 'Почти получилось'}</strong><p>${esc(check.explanation || '')}</p></div>` : ''}
+      ${flow.checkPicked != null ? '<button class="primary" type="button" data-action="lesson-next">К словам урока</button>' : ''}`;
+  } else if (flow.stage === 'vocab') {
+    const pages = vocabPages(lesson.vocabWords || []);
+    const page = pages[flow.vocabPage] || [];
+    body = `
+      <p class="eyebrow">слова · ${flow.vocabPage + 1} из ${pages.length}</p>
+      <div class="vocab-grid">
+        ${page.map((word) => `
+          <div class="audio-row">
+            <div class="hanzi small" style="font-size:28px">${esc(word.hanzi)}</div>
+            <div><div>${pyHtml(word.pinyin)}</div><div class="meta">${esc(word.ru)}</div></div>
+            <button class="icon-btn" type="button" data-speak-text="${esc(word.hanzi)}" aria-label="Прослушать"><svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg></button>
+          </div>`).join('')}
+      </div>
+      <button class="primary" type="button" data-action="lesson-next">${flow.vocabPage + 1 < pages.length ? 'Ещё слова' : 'Перейти к зачёту'}</button>`;
+  } else if (flow.stage === 'complete') {
+    const quiz = state.lessonQuiz;
+    body = `
+      <div class="summary">
+        <p class="eyebrow">урок завершён</p>
+        <h2>${esc(lesson.title)}</h2>
+        <p class="lede">Выучено слов: ${lesson.vocabWords?.length || lesson.vocab?.length || 0}. Зачёт: ${quiz?.score ?? lesson.quizScore ?? '—'} из ${quiz?.questions?.length ?? lesson.quizTotal ?? lesson.quiz?.length ?? '—'}.</p>
+      </div>
+      <div class="stack">
+        ${(quiz?.missIds || []).length ? `<p class="lede">Ошибки к повторению: ${quiz.missIds.length}</p>` : '<p class="lede">Ошибок для разбора нет.</p>'}
+        <button class="primary" type="button" data-action="start-review">Закрепить знания</button>
+        <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
+      </div>`;
+  } else {
+    body = `<button class="primary" type="button" data-action="start-lesson-quiz">Пройти зачёт</button>`;
+  }
   return `
     <button class="back-link" type="button" data-action="go-lessons">← Все уроки</button>
-    <p class="eyebrow">урок ${lesson.number} · ${esc(lesson.kicker)}</p>
-    <h2>${esc(lesson.title)}</h2>
-    <p class="lede">${esc(lesson.summary)}</p>
-    <div class="prose">${lesson.sections.map(renderSection).join('')}</div>
-    <h3>Слова урока</h3>
-    <div class="vocab-grid">
-      ${lesson.vocabWords.map((word) => `
-        <div class="audio-row">
-          <div class="hanzi small" style="font-size:28px">${esc(word.hanzi)}</div>
-          <div><div>${pyHtml(word.pinyin)}</div><div class="meta">${esc(word.ru)}</div></div>
-          <button class="icon-btn" type="button" data-speak-text="${esc(word.hanzi)}" aria-label="Прослушать"><svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg></button>
-        </div>`).join('')}
+    <div class="row lesson-toolbar">
+      <div class="grow">
+        <p class="eyebrow">урок ${lesson.number} · ${esc(lesson.kicker)}</p>
+        <h2>${esc(lesson.title)}</h2>
+      </div>
+      <button class="ghost" type="button" data-action="toggle-cheat">Шпаргалка урока</button>
     </div>
-    <h3>Фразы для сборки</h3>
-    <div class="stack">
-      ${lesson.sentences.map((sentence) => `<div class="callout"><strong>${esc(sentence.ru)}</strong><p>${esc(sentence.tiles.map((tile) => tile.zh).join(' '))} · ${esc(sentence.tiles.map((tile) => tile.py).join(' '))}</p></div>`).join('')}
-    </div>
-    <div class="stack" style="margin-top:16px">
-      <button class="primary" type="button" data-action="start-lesson-quiz">${lesson.completed ? 'Пройти зачёт ещё раз' : (lesson.theoryDone ? 'Пройти зачёт' : 'Зачёт: мини-квиз урока')}</button>
-      <button class="ghost" type="button" data-action="import-lesson">Добавить слова урока в повторение</button>
-      <button class="ghost" type="button" data-action="builder-lesson">Собрать фразы этого урока</button>
-    </div>
-    <p class="empty" id="import-note"></p>`;
+    ${progressLine(lessonProgressRatio(flow, lesson))}
+    <div class="lesson-step">${body}</div>
+    ${cheatSheetHtml(lesson)}`;
 }
 
 function renderFaq() {
@@ -836,61 +1028,61 @@ function renderFaq() {
     </div>`;
 }
 
+function monthCalendarHtml() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const first = new Date(year, month, 1);
+  const startPad = (first.getDay() + 6) % 7;
+  const days = new Date(year, month + 1, 0).getDate();
+  const active = new Set(state.stats?.activityDays || []);
+  const cells = [];
+  for (let i = 0; i < startPad; i += 1) cells.push('<i></i>');
+  for (let day = 1; day <= days; day += 1) {
+    const stamp = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    cells.push(`<b class="${active.has(stamp) ? 'on' : ''}">${day}</b>`);
+  }
+  return `<div class="activity-cal">${cells.join('')}</div>`;
+}
+
 function renderProfile() {
   const user = state.user || {};
   const stats = state.stats || {};
   const inTelegram = Boolean(tg?.initData);
-  const theme = readTheme();
+  const themePref = readThemePref();
+  const guest = Boolean(user.isGuest && !user.email && !user.telegramId);
+  const signIn = user.telegramId ? 'Telegram' : user.email ? 'Почта' : 'Гость';
+  const goal = dailyGoal();
   return `
-    <section class="greet">
-      <img class="greet-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
-      <div>
-        <p class="eyebrow">профиль</p>
-        <h2>${esc(user.displayName || 'Лаоша')}</h2>
-        <p class="lede">${user.isGuest && !user.email && !user.telegramId
-          ? 'Гостевой прогресс хранится только на этом устройстве и в этом браузере. Войдите или создайте аккаунт, чтобы синхронизировать колоду.'
-          : 'Вы вошли. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
+    <section class="profile-section">
+      <p class="eyebrow">аккаунт</p>
+      <div class="greet">
+        <img class="greet-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+        <div>
+          <h2>${esc(user.displayName || 'Лаоша')}</h2>
+          <p class="lede">Уровень: ${stats.lessonsCompleted || 0} ${plural(stats.lessonsCompleted || 0, 'урок', 'урока', 'уроков')} из ${stats.lessonsTotal || 8} · вход: ${esc(signIn)}</p>
+          <p class="status-pill ${guest ? 'guest' : 'synced'}">${guest ? 'Гость' : 'Синхронизировано'}</p>
+        </div>
       </div>
     </section>
-    <div class="settings-card">
-      <h3>Настройки</h3>
-      <button class="theme-btn" type="button" data-action="toggle-theme" aria-pressed="${theme === 'light' ? 'true' : 'false'}">
-        <span>
-          <strong>${theme === 'light' ? 'Светлая тема' : 'Ночная тема'}</strong>
-          <span>Нажмите, чтобы включить ${theme === 'light' ? 'ночную' : 'светлую'}</span>
-        </span>
-        <i class="theme-knob" aria-hidden="true"><i></i></i>
-      </button>
-      <div class="stack" style="margin-top:10px">
-        <button class="ghost" type="button" data-action="replay-tour">Пройти обучение снова</button>
-        <button class="ghost" type="button" data-action="open-faq">Частые вопросы и контакты</button>
+    <section class="profile-section">
+      <p class="eyebrow">мои результаты</p>
+      <div class="stats">
+        <div class="stat"><b>${stats.streak || 0}</b><span>${plural(stats.streak || 0, 'день', 'дня', 'дней')} серии</span></div>
+        <div class="stat"><b>${stats.cards || 0}</b><span>изучено слов</span></div>
+        <div class="stat"><b>${stats.learned || 0}</b><span>выучено слов</span></div>
+        <div class="stat"><b>${stats.lessonsCompleted || 0}</b><span>${plural(stats.lessonsCompleted || 0, 'урок пройден', 'урока пройдено', 'уроков пройдено')}</span></div>
+        <div class="stat"><b>${stats.writesTotal || stats.memoryWrites || 0}</b><span>знаков написано</span></div>
       </div>
-    </div>
-    <div class="share-card">
-      <p class="eyebrow">поделиться</p>
-      <h3>Поделиться приложением</h3>
-      <p class="lede">Отправьте «Лаошу» другу — карточки, прописи пальцем и мини-игры бесплатно.</p>
-      <div class="stack" style="margin-top:12px">
-        <button class="primary" type="button" data-action="share-app">Поделиться приложением</button>
-        <button class="ghost share-copy" type="button" data-action="copy-app-link">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M6 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          Скопировать ссылку
-        </button>
-      </div>
-    </div>
-    <div class="stats">
-      <div class="stat"><b>${stats.cards || 0}</b><span>слов в колоде</span></div>
-      <div class="stat"><b>${stats.due || 0}</b><span>к повторению</span></div>
-      <div class="stat"><b>${stats.learned || 0}</b><span>уже закрепились</span></div>
-      <div class="stat"><b>${stats.streak || 0}</b><span>${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд</span></div>
-    </div>
-    <div class="stack" style="margin-bottom:16px">
-      <button class="ghost" type="button" data-action="open-words">Мои слова</button>
-    </div>
-    <section class="seals-shelf">
-      <p class="eyebrow">полка Лаоши</p>
+    </section>
+    <section class="profile-section">
+      <p class="eyebrow">календарь активности</p>
+      <h3>Этот месяц</h3>
+      ${monthCalendarHtml()}
+    </section>
+    <section class="seals-shelf profile-section">
+      <p class="eyebrow">достижения</p>
       <h3>Печати и чайные знаки</h3>
-      <p class="lede">Красные печати открываются за настоящие шаги: урок, слова, прописи и спокойная серия дней. Чашек-оберегов сейчас: ${stats.streakFreezes || 0}.</p>
       <div class="seal-grid">
         ${(state.stats?.sealShelf || defaultSeals()).map((seal) => `
           <div class="seal ${seal.unlocked ? 'on' : ''}">
@@ -900,20 +1092,52 @@ function renderProfile() {
           </div>`).join('')}
       </div>
     </section>
-    <div class="callout">
-      <strong>Telegram</strong>
-      <p>${inTelegram ? `Вы в Telegram${user.telegramUsername ? ` как @${esc(user.telegramUsername)}` : ''}. Прогресс привязан к этому аккаунту.` : 'Откройте Лаошу из Telegram — вход произойдёт сам, без пароля.'}</p>
-    </div>
-    <h3>${user.email ? 'Почта подключена' : 'Вход по почте'}</h3>
-    <p class="lede">${user.email ? `Сейчас вы вошли как ${esc(user.email)}. Откройте ту же ссылку в другом браузере и войдите снова.` : 'Сейчас вы в гостевом режиме: прогресс сохраняется только здесь. Создайте вход по почте, чтобы та же колода открылась в Safari и на компьютере.'}</p>
-    <form id="auth-form" class="stack">
-      <div class="field"><label for="email">Почта</label><input id="email" name="email" type="email" autocomplete="username" value="${esc(user.email || '')}" ${user.email ? 'readonly' : ''}></div>
-      <div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="не короче 6 символов"></div>
-      <button class="primary" type="submit" data-auth="register">${user.email ? 'Почта уже сохранена' : 'Создать аккаунт'}</button>
-      <button class="ghost" type="submit" data-auth="login">Войти</button>
-    </form>
-    ${user.isGuest ? '' : '<button class="danger" style="margin-top:12px" type="button" data-action="logout">Выйти</button>'}
-    <p class="empty">Уроков пройдено: ${stats.lessonsCompleted || 0} из ${stats.lessonsTotal || 8}. Повторений сегодня: ${stats.reviewsToday || 0}.</p>`;
+    <section class="settings-card profile-section">
+      <p class="eyebrow">настройки обучения</p>
+      <h3>Ритм и звук</h3>
+      <div class="segment three" role="group" aria-label="Цель дня">
+        ${[5, 10, 15].map((item) => `<button type="button" data-goal-pref="${item}" class="${goal === item ? 'on' : ''}">${item} мин</button>`).join('')}
+      </div>
+      <div class="segment" role="group" aria-label="Скорость звука">
+        <button type="button" data-audio-speed="1" class="${Number(user.prefs?.audioSpeed || 1) === 1 ? 'on' : ''}">Обычная</button>
+        <button type="button" data-audio-speed="0.65" class="${Number(user.prefs?.audioSpeed) === 0.65 ? 'on' : ''}">Медленная</button>
+      </div>
+      ${frontToggle()}
+      <button class="theme-btn" type="button" data-action="toggle-sfx">
+        <span>
+          <strong>Звуковые эффекты</strong>
+          <span>${isMuted() ? 'Сейчас выключены' : 'Сейчас включены'}</span>
+        </span>
+      </button>
+    </section>
+    <section class="settings-card profile-section">
+      <p class="eyebrow">настройки приложения</p>
+      <h3>Тема, помощь и аккаунт</h3>
+      <div class="segment three" role="group" aria-label="Тема">
+        <button type="button" data-theme-pref="light" class="${themePref === 'light' ? 'on' : ''}">Светлая</button>
+        <button type="button" data-theme-pref="dark" class="${themePref === 'dark' ? 'on' : ''}">Тёмная</button>
+        <button type="button" data-theme-pref="system" class="${themePref === 'system' ? 'on' : ''}">Как в системе</button>
+      </div>
+      <div class="stack" style="margin-top:10px">
+        <button class="ghost" type="button" data-action="open-faq">Помощь / FAQ</button>
+        <button class="ghost" type="button" data-action="share-app">Поделиться приложением</button>
+        <button class="ghost" type="button" data-action="replay-tour">Пройти обучение снова</button>
+      </div>
+      <div class="callout" style="margin-top:12px">
+        <strong>Синхронизация</strong>
+        <p>${guest
+          ? 'Гостевой прогресс хранится на этом устройстве. Создайте вход, чтобы открыть колоду в другом браузере.'
+          : 'Вы вошли. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
+        <p>${inTelegram ? `Telegram${user.telegramUsername ? ` · @${esc(user.telegramUsername)}` : ''}` : 'В Telegram вход происходит сам.'}</p>
+      </div>
+      <form id="auth-form" class="stack">
+        <div class="field"><label for="email">Почта</label><input id="email" name="email" type="email" autocomplete="username" value="${esc(user.email || '')}" ${user.email ? 'readonly' : ''}></div>
+        <div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="не короче 6 символов"></div>
+        <button class="primary" type="submit" data-auth="register">${user.email ? 'Почта уже сохранена' : 'Создать аккаунт'}</button>
+        <button class="ghost" type="submit" data-auth="login">Войти</button>
+      </form>
+      ${user.isGuest ? '' : '<button class="danger" style="margin-top:12px" type="button" data-action="logout">Выйти</button>'}
+    </section>`;
 }
 
 function defaultSeals() {
@@ -979,7 +1203,7 @@ function renderLessonQuiz() {
 function renderErrors() {
   const items = state.errors;
   return `
-    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
     <p class="eyebrow">работа над ошибками</p>
     <h2>${items.length ? `${items.length} ${plural(items.length, 'слово', 'слова', 'слов')}` : 'Очередь пуста'}</h2>
     <p class="lede">Сюда попадают промахи из квиза, прописей, сборки фраз и игр. Повторите слово и отметьте, что оно снова на месте.</p>
@@ -1022,7 +1246,8 @@ function render() {
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const nav = button.getAttribute('data-nav');
     const active = nav === state.view
-      || (nav === 'today' && ['today', 'study', 'review', 'quiz', 'builder', 'write', 'words', 'errors'].includes(state.view))
+      || (nav === 'today' && ['today', 'study'].includes(state.view))
+      || (nav === 'practice' && ['practice', 'review', 'quiz', 'builder', 'write', 'words', 'errors'].includes(state.view) && state.wordsFrom !== 'profile')
       || (nav === 'games' && ['catcher', 'lanterns', 'mahjong'].includes(state.view))
       || (nav === 'lessons' && ['lesson', 'lessonQuiz'].includes(state.view))
       || (nav === 'profile' && ['faq', 'words'].includes(state.view) && state.wordsFrom === 'profile');
@@ -1031,11 +1256,12 @@ function render() {
   const map = {
     today: renderToday,
     study: renderStudy,
+    practice: renderPractice,
     review: renderReview,
     quiz: renderQuiz,
     builder: renderBuilder,
     write: () => renderHandwriting(state.write, { esc, pyHtml }),
-    games: () => `${practiceScopeBar()}${renderGamesLobby()}`,
+    games: () => renderGamesLobby(),
     catcher: () => renderCatcher(state.game, { esc, pyHtml }),
     lanterns: () => renderLanterns(state.lanterns, { esc, pyHtml }),
     mahjong: () => renderMahjong(state.mahjong, { esc, pyHtml }),
@@ -1134,7 +1360,7 @@ function bindCatcher() {
         if (!refreshCatcherHud(state.game, { esc, pyHtml })) render();
       },
       onOver: () => {
-        reportActivity('game', { score: state.game?.score || 0 });
+        reportGameRound(state.game);
         render();
       },
     });
@@ -1159,7 +1385,7 @@ function bindLanterns() {
         if (!refreshLanternHud(state.lanterns, { esc, pyHtml })) render();
       },
       onOver: () => {
-        reportActivity('game', { score: state.lanterns?.score || 0 });
+        reportGameRound(state.lanterns);
         render();
       },
     });
@@ -1188,15 +1414,20 @@ function bindMahjong() {
         if (!refreshMahjongHud(state.mahjong, { esc, pyHtml })) render();
       },
       onOver: () => {
-        reportActivity('game', { score: state.mahjong?.score || 0 });
+        reportGameRound(state.mahjong);
         render();
       },
     });
   });
 }
 
-function startWrite(level) {
-  const items = practiceItems(scopedCards(), state.dictionary, poolOptions()).slice(0, 16);
+function startWrite(level, onlyHanzi) {
+  const source = onlyHanzi
+    ? [{ hanzi: onlyHanzi, pinyin: '', translation: '', chars: [...onlyHanzi] }]
+    : scopedCards();
+  const items = onlyHanzi
+    ? practiceItems(source, state.dictionary, { fallback: false })
+    : practiceItems(source, state.dictionary, poolOptions()).slice(0, 16);
   state.write = {
     items,
     index: 0,
@@ -1215,22 +1446,76 @@ function withMute(session) {
   return session;
 }
 
+function gamePoolOptions() {
+  const mode = gameModeById(state.gameSetup.mode);
+  return {
+    fallback: state.gameSetup.source === 'course',
+    hearts: mode.hearts,
+    speed: mode.speed,
+    duration: mode.duration,
+  };
+}
+
+function gameCards() {
+  return cardsForGameSource(state.cards, state.dictionary, {
+    source: state.gameSetup.source,
+    lessons: state.lessons,
+  });
+}
+
+function openGameSetup(gameId) {
+  state.gameSetup.gameId = gameId;
+  openSheet('Перед стартом', `
+    <p class="lede">Выберите слова и темп раунда.</p>
+    <p class="meta">Источник слов</p>
+    <div class="stack">
+      ${GAME_SOURCES.map((item) => `<button class="option ${state.gameSetup.source === item.id ? 'correct' : ''}" type="button" data-game-source="${item.id}">${esc(item.label)}</button>`).join('')}
+    </div>
+    <p class="meta" style="margin-top:12px">Режим</p>
+    <div class="segment three">
+      ${GAME_MODES.map((item) => `<button type="button" data-game-pace="${item.id}" class="${state.gameSetup.mode === item.id ? 'on' : ''}">${esc(item.label)}</button>`).join('')}
+    </div>
+    <button class="primary" type="button" data-game-launch="${esc(gameId)}" style="margin-top:14px">Начать игру</button>
+  `, (root) => {
+    root.querySelectorAll('[data-game-source]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.gameSetup.source = button.getAttribute('data-game-source');
+        closeSheet();
+        openGameSetup(gameId);
+      });
+    });
+    root.querySelectorAll('[data-game-pace]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.gameSetup.mode = button.getAttribute('data-game-pace');
+        closeSheet();
+        openGameSetup(gameId);
+      });
+    });
+    root.querySelector('[data-game-launch]')?.addEventListener('click', () => {
+      closeSheet();
+      if (gameId === 'catcher') openCatcher();
+      if (gameId === 'lanterns') openLanterns();
+      if (gameId === 'mahjong') openMahjong();
+    });
+  });
+}
+
 function openCatcher() {
-  state.game = withMute(createCatcherSession(scopedCards(), state.dictionary, state.game?.promptMode || 'ru', poolOptions()));
+  state.game = withMute(createCatcherSession(gameCards(), state.dictionary, state.game?.promptMode || 'ru', gamePoolOptions()));
   dismissPraise();
   state.view = 'catcher';
   render();
 }
 
 function openLanterns() {
-  state.lanterns = withMute(createLanternSession(scopedCards(), state.dictionary, state.lanterns?.promptMode || 'ru', poolOptions()));
+  state.lanterns = withMute(createLanternSession(gameCards(), state.dictionary, state.lanterns?.promptMode || 'ru', gamePoolOptions()));
   dismissPraise();
   state.view = 'lanterns';
   render();
 }
 
 function openMahjong() {
-  state.mahjong = withMute(createMahjongSession(scopedCards(), state.dictionary, state.mahjong?.matchMode || 'ru', poolOptions()));
+  state.mahjong = withMute(createMahjongSession(gameCards(), state.dictionary, state.mahjong?.matchMode || 'ru', gamePoolOptions()));
   dismissPraise();
   state.view = 'mahjong';
   render();
@@ -1354,6 +1639,65 @@ function readExamples(root) {
   })).filter((item) => item.zh || item.ru);
 }
 
+function wordDetailSheet(card) {
+  const example = card.examples?.[0];
+  openSheet(card.hanzi, `
+    <div class="word-detail">
+      <div class="hanzi">${esc(card.hanzi)}</div>
+      <div class="pinyin">${pyHtml(card.pinyin)}</div>
+      <p class="translation">${esc(card.translation)}</p>
+      <button class="primary" type="button" data-speak-text="${esc(card.hanzi)}">🔊 Слушать</button>
+      ${example ? `<div class="callout"><strong>Пример</strong><p>${esc(example.zh)} · ${esc(example.ru)}</p></div>` : '<p class="empty">Примера пока нет.</p>'}
+      <div class="field"><label for="detail-note">Личная заметка</label><textarea id="detail-note">${esc(card.notes || '')}</textarea></div>
+      <div class="stack">
+        <button class="ghost" type="button" data-write-hanzi="${esc(card.hanzi)}">Написать иероглиф</button>
+        <button class="ghost" type="button" data-review-one="${esc(card.id)}">Повторить</button>
+        <button class="ghost" type="button" data-fav-card="${esc(card.id)}">${card.favorite ? 'Убрать из избранного' : 'В избранное'}</button>
+        <button class="ghost" type="button" data-edit="${esc(card.id)}">Изменить слово</button>
+        <button class="primary" type="button" id="save-detail-note">Сохранить заметку</button>
+      </div>
+    </div>
+  `, (root) => {
+    root.querySelector('[data-speak-text]')?.addEventListener('click', (event) => {
+      play(card.hanzi, 1, event.currentTarget);
+    });
+    root.querySelector('#save-detail-note')?.addEventListener('click', async () => {
+      try {
+        const notes = root.querySelector('#detail-note').value;
+        const data = await api(`/api/cards/${card.id}`, { method: 'PATCH', body: { notes } });
+        replaceCard(data.card);
+        toast('Заметка сохранена');
+        closeSheet();
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    root.querySelector('[data-write-hanzi]')?.addEventListener('click', () => {
+      closeSheet();
+      startWrite(state.write?.level, card.hanzi);
+    });
+    root.querySelector('[data-review-one]')?.addEventListener('click', () => {
+      closeSheet();
+      startReview([card]);
+    });
+    root.querySelector('[data-fav-card]')?.addEventListener('click', async () => {
+      try {
+        const data = await api(`/api/cards/${card.id}`, { method: 'PATCH', body: { favorite: !card.favorite } });
+        replaceCard(data.card);
+        closeSheet();
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    root.querySelector('[data-edit]')?.addEventListener('click', () => {
+      closeSheet();
+      wordSheet(card);
+    });
+  });
+}
+
 function wordSheet(card = null) {
   openSheet(card ? 'Слово' : 'Новое слово', `
     <p class="lede">${card ? 'Можно поправить иероглиф, пиньинь, перевод и примеры.' : 'Напишите пиньинь без тонов — Лаоша подскажет варианты. Например: ma, nihao, xie xie или ni3 hao3.'}</p>
@@ -1460,21 +1804,34 @@ function wordSheet(card = null) {
 
 async function play(text, rate, button) {
   button?.classList.add('speaking');
-  const result = await speak(text, rate);
+  const result = await speak(text, audioRate(rate));
   button?.classList.remove('speaking');
   const hint = voiceHint(result);
   if (hint) toast(hint);
   else if (!result.ok) toast('Не удалось прочитать. Проверьте звук и попробуйте ещё раз.');
 }
 
-function startReview() {
-  const queue = dueCards().slice(0, 20);
-  state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false };
+function startReview(queueCards) {
+  const queue = (queueCards || dueCards()).slice(0, 20);
+  state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false, last: null, mode: 'review' };
   state.combo = 0;
   dismissPraise();
+  if (state.view !== 'today' && state.view !== 'lesson' && state.view !== 'lessonQuiz') state.practiceFrom = state.practiceFrom || 'practice';
+  else if (state.view === 'today') state.practiceFrom = 'today';
   state.view = 'review';
   render();
   if (!queue.length) toast('Сейчас нет карточек к повторению');
+}
+
+function startFlashcards() {
+  const queue = [...state.cards].slice(0, 30);
+  state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false, last: null, mode: 'flashcards' };
+  state.combo = 0;
+  state.practiceFrom = 'practice';
+  dismissPraise();
+  state.view = 'review';
+  render();
+  if (!queue.length) toast('В колоде пока нет карточек');
 }
 
 function shuffle(list) {
@@ -1606,14 +1963,37 @@ async function startBuilder(lessonId = 'open') {
   render();
 }
 
+async function reportGameRound(session) {
+  if (!session) return;
+  try {
+    const data = await api('/api/game/result', {
+      method: 'POST',
+      body: {
+        game: session.kind,
+        score: session.score || 0,
+        hits: session.hitWords || [],
+        misses: session.missedWords || [],
+      },
+    });
+    if (data.stats) state.stats = data.stats;
+    const errors = await api('/api/errors');
+    state.errors = errors.errors || [];
+    updateBadge();
+  } catch {
+    reportActivity('game', { score: session.score || 0 });
+  }
+}
+
 async function rateCard(rating) {
   const session = state.review;
   const card = currentCard();
   if (!session || !card || !session.flipped) return;
   try {
+    const snapshot = { ...card, queue: [...session.queue], reviewed: session.reviewed };
     const data = await api(`/api/cards/${card.id}/review`, { method: 'POST', body: { rating } });
     replaceCard(data.card);
     state.stats = data.stats;
+    session.last = snapshot;
     session.queue.shift();
     session.reviewed += 1;
     session.flipped = false;
@@ -1753,8 +2133,16 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (target.dataset.action === 'go-practice') {
+    dismissPraise();
+    leavePractice();
+    state.view = 'practice';
+    state.practiceFrom = 'practice';
+    render();
+    return;
+  }
   if (target.dataset.action === 'open-words') {
-    state.wordsFrom = state.view === 'profile' ? 'profile' : 'today';
+    state.wordsFrom = state.view === 'profile' ? 'profile' : 'practice';
     state.view = 'words';
     render();
     return;
@@ -1882,6 +2270,8 @@ view.addEventListener('click', async (event) => {
         }
         quiz.nextLesson = state.lessons.find((item) => !item.completed) || null;
         await refreshAll();
+        if (state.lessonFlow) state.lessonFlow.stage = 'complete';
+        state.view = 'lesson';
         render();
       } catch (error) {
         toast(error.message);
@@ -1928,8 +2318,68 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (target.dataset.todayStep) {
+    const step = target.dataset.todayStep;
+    const lessonId = target.dataset.lessonId;
+    state.practiceFrom = 'today';
+    if (step === 'open-lesson' && lessonId) {
+      target.dataset.lesson = lessonId;
+    } else if (step === 'start-review') {
+      startReview();
+      return;
+    } else if (step === 'start-write') {
+      startWrite();
+      return;
+    } else if (step === 'go-games') {
+      state.view = 'games';
+      render();
+      return;
+    }
+  }
   if (target.dataset.action === 'start-review') {
+    state.practiceFrom = state.view === 'today' ? 'today' : 'practice';
     startReview();
+    return;
+  }
+  if (target.dataset.action === 'start-flashcards') {
+    startFlashcards();
+    return;
+  }
+  if (target.dataset.action === 'finish-review') {
+    state.review = { ...(state.review || {}), queue: [], reviewed: state.review?.reviewed || 0 };
+    render();
+    return;
+  }
+  if (target.dataset.action === 'undo-review' && state.review?.last) {
+    try {
+      const last = state.review.last;
+      const data = await api(`/api/cards/${last.id}/undo-review`, { method: 'POST', body: {} });
+      replaceCard(data.card);
+      state.stats = data.stats;
+      state.review.queue = last.queue;
+      state.review.reviewed = last.reviewed;
+      state.review.flipped = true;
+      state.review.last = null;
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.favCard) {
+    const card = state.cards.find((item) => item.id === target.dataset.favCard);
+    if (!card) return;
+    try {
+      const data = await api(`/api/cards/${card.id}`, { method: 'PATCH', body: { favorite: !card.favorite } });
+      replaceCard(data.card);
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.writeHanzi) {
+    startWrite(state.write?.level, target.dataset.writeHanzi);
     return;
   }
   if (target.dataset.action === 'start-quiz') {
@@ -1964,15 +2414,22 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.action === 'open-catcher') {
-    openCatcher();
+    openGameSetup('catcher');
     return;
   }
   if (target.dataset.action === 'open-lanterns') {
-    openLanterns();
+    openGameSetup('lanterns');
     return;
   }
   if (target.dataset.action === 'open-mahjong') {
-    openMahjong();
+    openGameSetup('mahjong');
+    return;
+  }
+  if (target.dataset.action === 'review-game-misses') {
+    const arcade = currentArcade();
+    const missed = arcade?.missedWords || [];
+    const queue = state.cards.filter((card) => missed.some((item) => item.hanzi === card.hanzi));
+    startReview(queue.length ? queue : dueCards());
     return;
   }
   if (target.dataset.action === 'toggle-mute') {
@@ -2046,14 +2503,61 @@ view.addEventListener('click', async (event) => {
     shareApp(scoreShareText(arcade?.score || 0));
     return;
   }
-  if (target.dataset.action === 'toggle-theme') {
-    state.theme = toggleTheme(tg);
+  if (target.dataset.themePref) {
+    state.theme = setThemePref(target.dataset.themePref, tg);
+    api('/api/me', { method: 'PATCH', body: { prefs: { theme: target.dataset.themePref } } }).catch(() => {});
+    render();
+    return;
+  }
+  if (target.dataset.goalPref) {
+    try {
+      const data = await api('/api/me', { method: 'PATCH', body: { prefs: { dailyGoal: Number(target.dataset.goalPref) } } });
+      state.user = data.user;
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.audioSpeed) {
+    try {
+      const data = await api('/api/me', { method: 'PATCH', body: { prefs: { audioSpeed: Number(target.dataset.audioSpeed) } } });
+      state.user = data.user;
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.action === 'toggle-sfx') {
+    const muted = toggleMuted();
+    api('/api/me', { method: 'PATCH', body: { prefs: { sfx: !muted } } }).catch(() => {});
     render();
     return;
   }
   if (target.dataset.action === 'replay-tour') {
     resetTourFlag();
-    startTour({ force: true });
+    startTour({
+      force: true,
+      speak: (text, rate) => play(text, rate),
+      onComplete: async (result) => {
+        try {
+          const data = await api('/api/onboarding/complete', {
+            method: 'POST',
+            body: {
+              chineseLevel: result.chineseLevel,
+              dailyGoal: result.dailyGoal,
+              firstWordLearned: result.firstWordLearned,
+            },
+          });
+          state.user = data.user;
+          state.cards = data.cards;
+          state.stats = data.stats;
+        } catch { /* replay still closes */ }
+        state.view = 'today';
+        render();
+      },
+    });
     return;
   }
   if (target.dataset.action === 'open-faq') {
@@ -2070,15 +2574,61 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (target.dataset.wordDetail) {
+    const card = state.cards.find((item) => item.id === target.dataset.wordDetail);
+    if (card) wordDetailSheet(card);
+    return;
+  }
   if (target.dataset.edit) {
     const card = state.cards.find((item) => item.id === target.dataset.edit);
     if (card) wordSheet(card);
+    return;
+  }
+  if (target.dataset.action === 'lesson-next' && state.lessonFlow && state.lesson) {
+    if (state.lessonFlow.stage === 'vocab' || state.lessonFlow.stage === 'check' || state.lessonFlow.stage === 'listen' || state.lessonFlow.stage === 'intro') {
+      const next = nextLessonStage(state.lessonFlow, state.lesson);
+      state.lessonFlow = next;
+      if (next.stage === 'quiz') {
+        const source = state.lesson.quiz || [];
+        try {
+          await api(`/api/lessons/${state.lesson.id}/progress`, { method: 'POST', body: { opened: true, theoryDone: true } });
+        } catch { /* optional */ }
+        const questions = prepareQuiz(source, { shuffleQuestions: Boolean(state.lesson.completed || state.lesson.theoryDone) });
+        state.lessonQuiz = {
+          questions,
+          original: source,
+          index: 0,
+          picked: null,
+          score: 0,
+          answersById: {},
+          missIds: [],
+          done: false,
+          passed: false,
+          review: false,
+        };
+        state.view = 'lessonQuiz';
+      }
+      render();
+    }
+    return;
+  }
+  if (target.dataset.lessonCheck && state.lessonFlow && state.lesson) {
+    const check = quickCheckForLesson(state.lesson);
+    state.lessonFlow.checkPicked = target.dataset.lessonCheck;
+    state.lessonFlow.checkOk = target.dataset.lessonCheck === check.correct;
+    render();
+    return;
+  }
+  if (target.dataset.action === 'toggle-cheat' && state.lessonFlow) {
+    state.lessonFlow.cheatOpen = !state.lessonFlow.cheatOpen;
+    render();
     return;
   }
   if (target.dataset.lesson) {
     try {
       const data = await api(`/api/lessons/${target.dataset.lesson}`);
       state.lesson = data.lesson;
+      state.lessonFlow = createLessonFlow(data.lesson);
       const listItem = state.lessons.find((item) => item.id === data.lesson.id);
       if (listItem) {
         listItem.opened = true;
@@ -2261,13 +2811,14 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.token) {
     refreshAll().then(() => {
-      if (['today', 'study', 'words', 'games', 'lessons', 'profile', 'errors'].includes(state.view)) render();
+      if (['today', 'study', 'practice', 'words', 'games', 'lessons', 'profile', 'errors'].includes(state.view)) render();
     }).catch(() => {});
   }
 });
 
 function setupTelegram() {
   applyTheme(readTheme(), tg);
+  watchSystemTheme(tg);
   if (!tg) return;
   try {
     tg.ready();
@@ -2318,7 +2869,29 @@ async function boot() {
     }
     await refreshAll();
     render();
-    if (shouldShowTour()) startTour();
+    if (shouldShowTour() && !state.user?.prefs?.onboardingDone) {
+      startTour({
+        speak: (text, rate) => play(text, rate),
+        onComplete: async (result) => {
+          try {
+            const data = await api('/api/onboarding/complete', {
+              method: 'POST',
+              body: {
+                chineseLevel: result.chineseLevel,
+                dailyGoal: result.dailyGoal,
+                firstWordLearned: result.firstWordLearned,
+              },
+            });
+            state.user = data.user;
+            state.cards = data.cards;
+            state.stats = data.stats;
+            updateBadge();
+          } catch { /* local flag still lets the user in */ }
+          state.view = 'today';
+          render();
+        },
+      });
+    }
   } catch (error) {
     view.innerHTML = `<p class="empty">Не удалось открыть Лаошу. ${esc(error.message)}</p>`;
   }

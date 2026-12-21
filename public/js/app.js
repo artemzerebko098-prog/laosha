@@ -263,6 +263,11 @@ function updateBadge() {
   const n = dueCards().length;
   badge.hidden = n === 0;
   badge.textContent = n > 99 ? '99+' : String(n);
+  const stats = state.stats || {};
+  const streakEl = document.getElementById('header-streak');
+  const freezeEl = document.getElementById('header-freezes');
+  if (streakEl) streakEl.innerHTML = `🔥 <b>${stats.streak || 0}</b>`;
+  if (freezeEl) freezeEl.innerHTML = `☕ <b>${stats.streakFreezes || 0}</b>`;
 }
 
 function greeting() {
@@ -290,13 +295,10 @@ function nextLesson() {
   return state.lessons.find((lesson) => !lesson.completed) || state.lessons[0] || null;
 }
 
-function teaCupHtml(tea) {
-  const filled = tea?.filled || 0;
-  return `
-    <div class="tea-cup ${filled >= 3 ? 'is-full' : ''}" data-fill="${filled}" aria-hidden="true">
-      <i class="tea-steam s1"></i><i class="tea-steam s2"></i><i class="tea-steam s3"></i>
-      <div class="tea-liquid" style="height:${Math.round((filled / 3) * 100)}%"></div>
-    </div>`;
+function teaSegClass(done, current) {
+  if (done) return 'on';
+  if (current) return 'now';
+  return '';
 }
 
 function renderToday() {
@@ -305,16 +307,35 @@ function renderToday() {
   const stats = state.stats || {};
   const lesson = nextLesson();
   const fresh = (stats.lessonsCompleted || 0) === 0;
+  const allDone = (stats.lessonsCompleted || 0) >= (stats.lessonsTotal || state.lessons.length || 8);
   const tea = stats.tea || teaSteps(stats.daily);
   const errors = state.errors.length;
   const challenge = stats.challenge;
+  const cardsDone = tea.cards >= tea.cardsGoal;
+  const writesDone = tea.writes >= tea.writesGoal;
+  const miniDone = tea.mini >= tea.miniGoal;
+  const cta = !lesson ? '' : fresh
+    ? `<button class="primary hero-cta" type="button" data-lesson="${esc(lesson.id)}">Начать Урок 1</button>`
+    : allDone
+      ? `<button class="primary hero-cta" type="button" data-lesson="${esc(lesson.id)}">Повторить Урок ${lesson.number}</button>`
+      : `<button class="primary hero-cta" type="button" data-lesson="${esc(lesson.id)}">Продолжить Урок ${lesson.number}</button>`;
   return `
-    <section class="hello">
+    <section class="hero-card">
       <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
-      <div>
+      <div class="hero-copy">
         <p class="eyebrow">${esc(greeting())}</p>
-        <h2>${fresh ? 'Начнём с первого урока' : (due ? `${due} ${plural(due, 'карточка', 'карточки', 'карточек')} к повторению` : 'План на сегодня')}</h2>
-        <p>${fresh ? 'Сначала тоны и пиньинь. Слова попадут в колоду после зачёта, без спешки.' : 'Короткий план: чай, маршрут, повторение и один вызов дня.'}</p>
+        <h2>Завари чай</h2>
+        <p class="lede">${fresh ? 'Сначала тоны и пиньинь. Слова попадут в колоду после зачёта.' : 'Три спокойных шага: карточки, прописи и один мини-раунд.'}</p>
+        <div class="tea-bar" role="img" aria-label="Ритуал дня: ${tea.filled || 0} из 3">
+          <i class="tea-seg ${teaSegClass(cardsDone, !cardsDone)}"></i>
+          <i class="tea-seg ${teaSegClass(writesDone, cardsDone && !writesDone)}"></i>
+          <i class="tea-seg ${teaSegClass(miniDone, cardsDone && writesDone && !miniDone)}"></i>
+        </div>
+        <ul class="tea-steps">
+          <li class="${cardsDone ? 'done' : ''}">Карточки ${tea.cards}/${tea.cardsGoal}</li>
+          <li class="${writesDone ? 'done' : ''}">Прописи ${tea.writes}/${tea.writesGoal}</li>
+          <li class="${miniDone ? 'done' : ''}">Мини-раунд ${tea.mini}/${tea.miniGoal}</li>
+        </ul>
       </div>
     </section>
     ${stats.welcomeBack ? `
@@ -323,22 +344,14 @@ function renderToday() {
         <p>Вы вернулись после паузы. Короткий квиз или две прописи — и можно спокойно продолжать.</p>
         <button class="ghost" type="button" data-action="start-quiz">Размяться</button>
       </div>` : ''}
-    ${fresh && lesson ? `<button class="primary" type="button" data-lesson="${esc(lesson.id)}">Начать Урок 1: Тоны и пиньинь</button>` : ''}
-    <section class="tea-card">
-      ${teaCupHtml(tea)}
-      <div>
-        <p class="eyebrow">ритуал дня</p>
-        <h3>Завари чай для Лаоши</h3>
-        <p class="lede">Три спокойных шага: 5 карточек, 2 прописи и один мини-раунд, урок или фраза.</p>
-        <ul class="tea-steps">
-          <li class="${tea.cards >= tea.cardsGoal ? 'done' : ''}">Карточки ${tea.cards}/${tea.cardsGoal}</li>
-          <li class="${tea.writes >= tea.writesGoal ? 'done' : ''}">Прописи ${tea.writes}/${tea.writesGoal}</li>
-          <li class="${tea.mini >= tea.miniGoal ? 'done' : ''}">Мини-раунд ${tea.mini}/${tea.miniGoal}</li>
-        </ul>
-      </div>
-    </section>
-    ${lesson && !fresh ? `<button class="primary" type="button" data-lesson="${esc(lesson.id)}">Продолжить маршрут (Урок ${lesson.number})</button>` : ''}
+    ${cta}
     <div class="plan-grid">
+      ${challenge ? `
+        <div class="mode challenge-card">
+          <strong>Вызов дня</strong>
+          <span>${esc(challenge.title)}</span>
+          <em>${challenge.done ? 'Готово · маленький знак дня ваш' : `${challenge.current || 0} / ${challenge.goal}`}</em>
+        </div>` : ''}
       <button class="mode" type="button" data-action="start-review" ${due ? '' : 'disabled'}>
         <strong>Повторить по SRS (${due} ${plural(due, 'слово', 'слова', 'слов')})</strong>
         <span>${due ? 'Интервальное повторение уже разложило колоду.' : 'Сейчас нет карточек к повторению.'}</span>
@@ -348,39 +361,15 @@ function renderToday() {
           <strong>Работа над ошибками (${errors})</strong>
           <span>Слова, которые недавно не получились в квизе, прописях, фразах или играх.</span>
         </button>` : ''}
-      ${challenge ? `
-        <div class="mode challenge-card">
-          <strong>Вызов дня</strong>
-          <span>${esc(challenge.title)}</span>
-          <em>${challenge.done ? 'Готово · маленький знак дня ваш' : `${challenge.current || 0} / ${challenge.goal}`}</em>
-        </div>` : ''}
     </div>
     ${frontToggle()}
-    <div class="modes">
-      ${due ? `<button class="mode" type="button" data-action="start-review">
-        <strong>Карточки</strong>
-        <span>Переворот, оценка и интервальное повторение. В колоде ${total} ${plural(total, 'слово', 'слова', 'слов')}.</span>
-      </button>` : ''}
-      <button class="mode" type="button" data-action="start-quiz">
-        <strong>Быстрый квиз</strong>
-        <span>Десять вопросов: иероглиф, перевод и пиньинь.</span>
-      </button>
-      <button class="mode" type="button" data-action="start-builder">
-        <strong>Сборка предложений</strong>
-        <span>Соберите китайскую фразу из плиток в правильном порядке.</span>
-      </button>
-      <button class="mode" type="button" data-action="start-write">
-        <strong>Прописи</strong>
-        <span>Пишите иероглиф пальцем по сетке и настоящему порядку черт.</span>
-      </button>
-      <button class="mode" type="button" data-action="open-words">
-        <strong>Мои слова</strong>
-        <span>Колода, поиск и ручное добавление. Сейчас ${total} ${plural(total, 'слово', 'слова', 'слов')}.</span>
-      </button>
-      ${fresh ? `<button class="mode" type="button" data-action="add-starter">
-        <strong>Добавить стартовый набор</strong>
-        <span>Если основы уже знакомы, можно сразу положить первые слова в повторение.</span>
-      </button>` : ''}
+    <div class="trainer-pills">
+      ${due ? `<button class="chip" type="button" data-action="start-review">Карточки</button>` : ''}
+      <button class="chip" type="button" data-action="start-quiz">Быстрый квиз</button>
+      <button class="chip" type="button" data-action="start-builder">Сборка предложений</button>
+      <button class="chip" type="button" data-action="start-write">Прописи</button>
+      <button class="chip" type="button" data-action="open-words">Мои слова · ${total}</button>
+      ${fresh ? `<button class="chip" type="button" data-action="add-starter">Стартовый набор</button>` : ''}
     </div>
     <p class="meta streak-line">${stats.streak || 0} ${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд · чашек-оберегов: ${stats.streakFreezes || 0}</p>`;
 }
@@ -594,26 +583,30 @@ function renderWords() {
 
 function renderLessons() {
   const done = state.lessons.filter((lesson) => lesson.completed).length;
+  const current = nextLesson();
   return `
-    <section class="greet">
-      <img class="greet-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
-      <div>
-        <p class="eyebrow">уроки</p>
-        <h2>Короткие шаги</h2>
-        <p class="lede">Сначала смысл, потом шпаргалка, потом слова в повторение. Пройдено ${done} из ${state.lessons.length}.</p>
-      </div>
+    <section class="route-head">
+      <p class="eyebrow">уроки</p>
+      <h2>Маршрут</h2>
+      <p class="lede">Сначала смысл, потом шпаргалка, потом слова в повторение. Пройдено ${done} из ${state.lessons.length}.</p>
     </section>
-    <div class="stack">
-      ${state.lessons.map((lesson) => `
-        <button class="lesson ${lesson.completed ? 'done' : ''}" type="button" data-lesson="${esc(lesson.id)}">
-          <span class="num">${lesson.completed ? '✓' : lesson.number}</span>
-          <span class="lesson-body">
-            <span class="meta">${esc(lesson.kicker)} · ${lesson.minutes} мин</span>
-            <strong style="display:block;margin:4px 0">${esc(lesson.title)}</strong>
-            <span class="meta">${esc(lesson.summary)}</span>
-          </span>
-        </button>`).join('')}
-    </div>`;
+    <ol class="route-map">
+      ${state.lessons.map((lesson, index) => {
+        const isCurrent = Boolean(current && lesson.id === current.id && !lesson.completed);
+        const stateClass = lesson.completed ? 'done' : isCurrent ? 'current' : 'upcoming';
+        const mark = lesson.completed ? '✓' : String(lesson.number);
+        const words = lesson.vocabCount || 0;
+        return `
+        <li class="route-station ${stateClass} ${index % 2 ? 'alt' : ''}">
+          ${isCurrent ? '<img class="station-mascot" src="/images/laosha-avatar.jpg" alt="">' : ''}
+          <button class="route-node" type="button" data-lesson="${esc(lesson.id)}" aria-label="Урок ${lesson.number}: ${esc(lesson.title)}">${mark}</button>
+          <button class="route-copy" type="button" data-lesson="${esc(lesson.id)}">
+            <strong>${esc(lesson.title)}</strong>
+            <span>${lesson.completed ? 'пройден' : `${words} ${plural(words, 'слово', 'слова', 'слов')}`} · ${lesson.minutes} мин</span>
+          </button>
+        </li>`;
+      }).join('')}
+    </ol>`;
 }
 
 function renderSection(section) {
@@ -817,6 +810,7 @@ function renderLessonQuiz() {
   return `
     <button class="back-link" type="button" data-action="back-lesson">← К уроку</button>
     ${comboHtml()}
+    <div class="progress-line"><i style="width:${Math.round((quiz.index / quiz.questions.length) * 100)}%"></i></div>
     <p class="eyebrow">зачёт · ${quiz.index + 1} из ${quiz.questions.length}</p>
     <h2>${esc(question.q)}</h2>
     <div class="stack" style="margin-top:14px">

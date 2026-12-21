@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0d0d0f">
+  <meta name="theme-color" content="#111216">
   <meta name="description" content="Лаоша — спокойное приложение, чтобы учить китайские иероглифы, слова и грамматику.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
@@ -19,7 +19,7 @@
         document.documentElement.setAttribute('data-theme', theme);
         document.documentElement.style.colorScheme = theme;
         var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute('content', theme === 'light' ? '#f3eee4' : '#0d0d0f');
+        if (meta) meta.setAttribute('content', theme === 'light' ? '#F7F5F0' : '#111216');
       } catch (e) {
         document.documentElement.setAttribute('data-theme', 'dark');
       }
@@ -48,6 +48,10 @@
           <p class="brand">Лаоша</p>
           <p class="brand-sub" id="brand-sub">иероглифы без спешки</p>
         </div>
+        <div class="header-pills">
+          <span class="pill streak-pill" id="header-streak" title="Серия дней">🔥 <b>0</b></span>
+          <span class="pill freeze-pill" id="header-freezes" title="Чашки-обереги">☕ <b>1</b></span>
+        </div>
         <button class="icon-btn header-share" type="button" data-action="share-app" aria-label="Поделиться приложением">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="2.2"/><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M8.1 10.8 15.9 6.4M8.1 13.2l7.8 4.4"/></svg>
         </button>
@@ -55,16 +59,16 @@
       <main id="view" class="view"></main>
       <nav class="tabbar" aria-label="Разделы">
         <button type="button" data-nav="today" class="on">
-          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5.5h9.5A3.5 3.5 0 0 1 18 9v9.5H8.5A3.5 3.5 0 0 0 5 22V5.5Z"/><path d="M5 5.5A3.5 3.5 0 0 1 8.5 2H18v7"/></svg></span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.25"/><path d="M12 8v4.2l2.6 1.6"/></svg></span>
           <span>Сегодня</span>
           <i class="badge" id="due-badge" hidden></i>
         </button>
         <button type="button" data-nav="lessons">
-          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6.5h16"/><path d="M4 12h16"/><path d="M4 17.5h10"/></svg></span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5.5h9.2A3.3 3.3 0 0 1 17.5 8.8V19H8.3A3.3 3.3 0 0 0 5 22.3V5.5Z"/><path d="M5 5.5A3.3 3.3 0 0 1 8.3 2.2H17.5v6.6"/></svg></span>
           <span>Уроки</span>
         </button>
         <button type="button" data-nav="games">
-          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 14.5c0 2.2 1.8 4 4 4s4-1.8 4-4-1.8-5.5-4-8.5c-2.2 3-4 6.3-4 8.5Z"/><path d="M12 18.5v2.2"/><path d="M9.2 8.2 8 5.8M14.8 8.2 16 5.8"/></svg></span>
+          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="8" width="17" height="10.5" rx="3.2"/><path d="M8 13.2h3.2M9.6 11.6v3.2"/><circle cx="15.4" cy="12.2" r="0.7"/><circle cx="17.2" cy="14.2" r="0.7"/></svg></span>
           <span>Игры</span>
         </button>
         <button type="button" data-nav="profile">

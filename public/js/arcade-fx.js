@@ -2,7 +2,7 @@ export function createFx() {
   return { particles: [], pops: [], shake: 0, bounce: 0 };
 }
 
-export function burst(fx, x, y, color = '#f0c36a', count = 16) {
+export function burst(fx, x, y, color = '#D4A553', count = 16) {
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   for (let i = 0; i < count; i += 1) {
     const angle = (Math.PI * 2 * i) / count + Math.random() * 0.4;
@@ -20,7 +20,7 @@ export function burst(fx, x, y, color = '#f0c36a', count = 16) {
   }
 }
 
-export function popup(fx, x, y, text, color = '#f6d889') {
+export function popup(fx, x, y, text, color = '#D4A553') {
   fx.pops.push({ x, y, text, color, life: 0.9, max: 0.9 });
 }
 
@@ -65,25 +65,22 @@ export function themeStage() {
   const light = document.documentElement.getAttribute('data-theme') === 'light';
   return {
     light,
-    skyTop: light ? '#f3c98a' : '#1a1424',
-    skyBot: light ? '#f7efe0' : '#0f1724',
-    cloud: light ? 'rgba(255,255,255,0.55)' : 'rgba(255,236,210,0.08)',
-    lantern: light ? '#d6453a' : '#e24b3c',
-    lanternDark: light ? '#a3322c' : '#9d2d28',
-    gold: light ? '#c4923a' : '#e0b45a',
-    ink: light ? '#2a241e' : '#fff6e8',
-    muted: light ? '#6d645b' : '#cbbba6',
-    glow: light ? 'rgba(214, 90, 48, 0.28)' : 'rgba(255, 176, 72, 0.28)',
-    basket: light ? '#b8863d' : '#d4b483',
-    line: light ? 'rgba(42,36,30,0.22)' : 'rgba(243,239,231,0.2)',
+    skyTop: light ? '#F7F5F0' : '#111216',
+    skyBot: light ? '#F1EDE4' : '#191B21',
+    cloud: light ? 'rgba(255,255,255,0.7)' : 'rgba(244,241,234,0.06)',
+    lantern: light ? '#D44836' : '#D94E3B',
+    lanternDark: light ? '#A33224' : '#A33426',
+    gold: light ? '#D4A553' : '#D4A553',
+    ink: light ? '#1A1A1E' : '#F4F1EA',
+    muted: light ? '#7A7872' : '#8E929E',
+    glow: 'transparent',
+    basket: light ? '#D4A553' : '#D4A553',
+    line: light ? 'rgba(26,26,30,0.18)' : 'rgba(244,241,234,0.18)',
   };
 }
 
 export function drawSky(ctx, width, height, paint, t = 0) {
-  const g = ctx.createLinearGradient(0, 0, 0, height);
-  g.addColorStop(0, paint.skyTop);
-  g.addColorStop(1, paint.skyBot);
-  ctx.fillStyle = g;
+  ctx.fillStyle = paint.skyTop;
   ctx.fillRect(0, 0, width, height);
 
   ctx.fillStyle = paint.cloud;
@@ -98,13 +95,9 @@ export function drawSky(ctx, width, height, paint, t = 0) {
     ctx.fill();
   }
 
-  ctx.fillStyle = paint.glow;
-  ctx.beginPath();
-  ctx.arc(width * 0.82, 42, 28, 0, Math.PI * 2);
-  ctx.fill();
 }
 
-export function drawLanternBody(ctx, x, y, hanzi, paint, { scale = 1, glow = true } = {}) {
+export function drawLanternBody(ctx, x, y, hanzi, paint, { scale = 1, glow = false } = {}) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
@@ -122,15 +115,12 @@ export function drawLanternBody(ctx, x, y, hanzi, paint, { scale = 1, glow = tru
   ctx.stroke();
   ctx.fillStyle = paint.gold;
   ctx.fillRect(-8, -26, 16, 5);
-  const body = ctx.createLinearGradient(0, -22, 0, 26);
-  body.addColorStop(0, '#f06a4a');
-  body.addColorStop(0.5, paint.lantern);
-  body.addColorStop(1, paint.lanternDark);
-  ctx.fillStyle = body;
+  ctx.fillStyle = paint.lantern;
   ctx.beginPath();
   ctx.ellipse(0, 2, 24, 26, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 214, 140, 0.7)';
+  ctx.strokeStyle = paint.lanternDark;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.fillStyle = paint.gold;
   ctx.fillRect(-8, 26, 16, 5);

@@ -43,10 +43,10 @@ export function practiceItems(cards, dictionary) {
 function colors() {
   const light = document.documentElement.getAttribute('data-theme') === 'light';
   return {
-    strokeColor: light ? '#2a241e' : '#f3efe7',
-    outlineColor: light ? 'rgba(42,36,30,0.18)' : 'rgba(243,239,231,0.22)',
-    drawingColor: light ? '#c24b3c' : '#d4b483',
-    highlightColor: light ? '#8d6a38' : '#d4b483',
+    strokeColor: light ? '#1A1A1E' : '#F4F1EA',
+    outlineColor: light ? 'rgba(26,26,30,0.16)' : 'rgba(244,241,234,0.2)',
+    drawingColor: light ? '#D44836' : '#D94E3B',
+    highlightColor: light ? '#D4A553' : '#D4A553',
   };
 }
 

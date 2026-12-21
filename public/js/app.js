@@ -1125,21 +1125,30 @@ function monthCalendarHtml() {
   return `<div class="activity-cal">${cells.join('')}</div>`;
 }
 
+function profileDisplayName(guest) {
+  const tgFirstName = String(tg?.initDataUnsafe?.user?.first_name || '').trim();
+  if (tgFirstName) return tgFirstName;
+  return guest ? 'Гость' : 'Ученик Лаоши';
+}
+
 function renderProfile() {
   const user = state.user || {};
   const stats = state.stats || {};
   const inTelegram = Boolean(tg?.initData);
   const themePref = readThemePref();
-  const guest = Boolean(user.isGuest && !user.email && !user.telegramId);
-  const signIn = user.telegramId ? 'Telegram' : user.email ? 'Почта' : 'Гость';
+  const hasEmail = Boolean(user.hasEmail || user.email);
+  const hasTelegram = Boolean(user.hasTelegram || user.telegramId);
+  const guest = Boolean(user.isGuest && !hasEmail && !hasTelegram);
+  const signIn = hasTelegram ? 'Telegram' : hasEmail ? 'Почта' : 'Гость';
   const goal = dailyGoal();
+  const legalTelegram = CONTACTS.telegram.replace(/^@/, '');
   return `
     <section class="profile-section">
       <p class="eyebrow">аккаунт</p>
       <div class="greet">
         ${mascotImg('tea', 'greet-avatar', 'Лаоша')}
         <div>
-          <h2>${esc(user.displayName || 'Лаоша')}</h2>
+          <h2>${esc(profileDisplayName(guest))}</h2>
           <p class="lede">Уровень: ${stats.lessonsCompleted || 0} ${plural(stats.lessonsCompleted || 0, 'урок', 'урока', 'уроков')} из ${stats.lessonsTotal || 8} · вход: ${esc(signIn)}</p>
           <p class="status-pill ${guest ? 'guest' : 'synced'}">${guest ? 'Гость' : 'Синхронизировано'}</p>
         </div>
@@ -1211,16 +1220,25 @@ function renderProfile() {
         <p>${guest
           ? 'Гостевой прогресс хранится на этом устройстве. Создай аккаунт, чтобы открыть колоду в другом браузере.'
           : 'Ты вошёл. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
-        <p>${inTelegram ? `Telegram${user.telegramUsername ? ` · @${esc(user.telegramUsername)}` : ''}` : 'В Telegram вход происходит сам.'}</p>
+        <p>${inTelegram ? 'Telegram · вход выполнен автоматически' : 'В Telegram вход происходит сам.'}</p>
       </div>
       <form id="auth-form" class="stack">
-        <div class="field"><label for="email">Почта</label><input id="email" name="email" type="email" autocomplete="username" value="${esc(user.email || '')}" ${user.email ? 'readonly' : ''}></div>
+        <div class="field"><label for="email">Почта</label><input id="email" name="email" type="email" autocomplete="username" placeholder="${hasEmail ? 'Почта уже привязана' : ''}" ${hasEmail ? 'disabled' : ''}></div>
         <div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="не короче 6 символов"></div>
-        <button class="primary" type="submit" data-auth="register">${user.email ? 'Почта уже сохранена' : 'Создать аккаунт'}</button>
+        <button class="primary" type="submit" data-auth="register">${hasEmail ? 'Почта уже сохранена' : 'Создать аккаунт'}</button>
         <button class="ghost" type="submit" data-auth="login">Войти</button>
       </form>
       ${user.isGuest ? '' : '<button class="danger" style="margin-top:12px" type="button" data-action="logout">Выйти</button>'}
-    </section>`;
+    </section>
+    <details class="legal-info">
+      <summary>Правовая информация</summary>
+      <div class="legal-info-body">
+        <p>«Лаоша» — интерактивный тренажёр для самостоятельной практики китайского языка. Приложение активно развивается, не является официальным учебным пособием или образовательной программой и не заменяет преподавателя.</p>
+        <p>Материалы и пояснения подготовлены в том числе с использованием автоматизированных инструментов, поэтому возможны отдельные неточности.</p>
+        <p>«Лаоша» — независимый проект, не связанный и не аффилированный с Chinese Testing International (CTI) / Hanban. HSK является товарным знаком соответствующего правообладателя и упоминается исключительно для обозначения уровней владения языком.</p>
+        <p>Оператор и контакты: ИП Жеребко · <a href="mailto:${esc(CONTACTS.email)}">${esc(CONTACTS.email)}</a> · <a href="${esc(CONTACTS.telegramUrl)}" target="_blank" rel="noopener noreferrer">@${esc(legalTelegram)}</a></p>
+      </div>
+    </details>`;
 }
 
 function defaultSeals() {
@@ -1680,7 +1698,7 @@ function bindProfile() {
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const mode = event.submitter?.getAttribute('data-auth') || 'login';
-    if (state.user?.email && mode === 'register') return;
+    if ((state.user?.hasEmail || state.user?.email) && mode === 'register') return;
     const email = form.email.value.trim();
     const password = form.password.value;
     try {

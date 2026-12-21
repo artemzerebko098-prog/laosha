@@ -47,7 +47,7 @@ test('stage 3 palette, typography, cache and icon wiring match the audit', () =>
   assert.match(css, /Noto Sans SC/);
   assert.match(html, /Manrope:wght@400;500;600;700;800/);
   assert.match(html, /Noto\+Sans\+SC:wght@400;500;700/);
-  assert.match(sw, /laosha-shell-v10/);
+  assert.match(sw, /laosha-shell-v11/);
   assert.match(sw, /\/img\/laosha-write\.png/);
   assert.match(sw, /\/img\/game-mahjong\.jpg/);
   assert.match(arcade, /game-catch\.jpg/);

@@ -198,7 +198,8 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
       body: { email: 'anna@example.com', password: 'secret1' },
     });
     assert.equal(registered.status, 200);
-    assert.equal(registered.data.user.email, 'anna@example.com');
+    assert.equal(registered.data.user.email, null);
+    assert.equal(registered.data.user.hasEmail, true);
 
     const other = await call(port, '/api/auth/guest', { method: 'POST', body: {} });
     const login = await call(port, '/api/auth/login', {
@@ -231,7 +232,10 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     });
     assert.equal(telegram.status, 200);
     assert.equal(telegram.data.telegramVerified, true);
-    assert.equal(telegram.data.user.telegramId, '4242');
+    assert.match(telegram.data.user.telegramId, /^anon_[0-9a-f]{64}$/);
+    assert.equal(telegram.data.user.hasTelegram, true);
+    assert.equal(telegram.data.user.displayName, null);
+    assert.equal(telegram.data.user.telegramUsername, null);
 
     const page = await fetch(`http://127.0.0.1:${port}/`);
     const html = await page.text();
@@ -309,7 +313,7 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v10/);
+    assert.match(swBody, /laosha-shell-v11/);
     assert.match(swBody, /\/img\/laosha-tea\.png/);
     assert.match(swBody, /\/img\/game-catch\.jpg/);
     assert.match(swBody, /\/js\/icons\.js/);

@@ -23,7 +23,7 @@ import { knowledgeProgress, lessonState } from '../shared/study.js';
 import { saveOnboardingPrefs } from '../shared/onboarding.js';
 import { normalizeDailyGoal } from '../shared/today.js';
 import { applyGameHit, applyGameMiss } from '../shared/games-setup.js';
-import { verifyInitData } from './telegram.js';
+import { anonymizeEmail, anonymizeTelegramId, verifyInitData } from './telegram.js';
 import { openStorage } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -102,10 +102,12 @@ function publicUser(row) {
   try { prefs = JSON.parse(row.prefs || '{}'); } catch { prefs = {}; }
   return {
     id: row.id,
-    email: row.email,
+    email: null,
+    hasEmail: Boolean(row.email),
     telegramId: row.telegram_id,
-    telegramUsername: row.telegram_username,
-    displayName: row.display_name,
+    hasTelegram: Boolean(row.telegram_id),
+    telegramUsername: null,
+    displayName: null,
     isGuest: Boolean(row.is_guest),
     prefs: {
       front: 'both',
@@ -224,7 +226,7 @@ export async function createApp({
   const resolvedUrl = databaseUrl !== undefined
     ? databaseUrl
     : (dataPath ? '' : (process.env.DATABASE_URL || ''));
-  const db = await openStorage({ dataPath: resolvedPath, databaseUrl: resolvedUrl });
+  const db = await openStorage({ dataPath: resolvedPath, databaseUrl: resolvedUrl, botToken });
 
   async function createSession(userId) {
     const value = token();
@@ -263,7 +265,7 @@ export async function createApp({
     await db.run(
       `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
-      [userId, null, null, null, null, 'Гость', 1, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
+      [userId, null, null, null, null, null, 1, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
     );
     return { user: await db.get('SELECT * FROM users WHERE id = ?', [userId]), token: await createSession(userId) };
   }
@@ -757,15 +759,16 @@ export async function createApp({
       const password = String(body.password || '');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Введи почту целиком' });
       if (password.length < 6) return send(res, 400, { error: 'Пароль должен быть не короче 6 символов' });
-      if (await db.get('SELECT * FROM users WHERE email = ?', [email])) {
+      const emailKey = anonymizeEmail(email, botToken);
+      if (await db.get('SELECT * FROM users WHERE email = ?', [emailKey])) {
         return send(res, 409, { error: 'Эта почта уже занята. Войди с ней.' });
       }
 
       const current = await authUser(req);
       if (current && !current.email) {
         await db.run(
-          'UPDATE users SET email = ?, password_hash = ?, is_guest = 0, display_name = ? WHERE id = ?',
-          [email, hashPassword(password), email.split('@')[0], current.id],
+          'UPDATE users SET email = ?, password_hash = ?, is_guest = 0, display_name = NULL WHERE id = ?',
+          [emailKey, hashPassword(password), current.id],
         );
         const user = await db.get('SELECT * FROM users WHERE id = ?', [current.id]);
         return send(res, 200, { token: bearer(req), user: publicUser(user) });
@@ -775,7 +778,7 @@ export async function createApp({
       await db.run(
         `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
-        [userId, email, hashPassword(password), null, null, email.split('@')[0], 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
+        [userId, emailKey, hashPassword(password), null, null, null, 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
       );
       if (current?.is_guest) await mergeInto(current.id, userId);
       return send(res, 200, { token: await createSession(userId), user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [userId])) });
@@ -785,7 +788,8 @@ export async function createApp({
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
-      const user = await db.get('SELECT * FROM users WHERE email = ?', [email]);
+      const emailKey = anonymizeEmail(email, botToken);
+      const user = emailKey ? await db.get('SELECT * FROM users WHERE email = ?', [emailKey]) : null;
       if (!user || !checkPassword(password, user.password_hash)) {
         return send(res, 401, { error: 'Почта или пароль не подошли' });
       }
@@ -804,15 +808,14 @@ export async function createApp({
       const checked = verifyInitData(body.initData, botToken);
       if (!checked.ok) return send(res, 401, { error: checked.reason || 'Не удалось проверить Telegram' });
       const tgUser = checked.user;
-      const telegramId = String(tgUser.id);
-      const displayName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || 'Лаоша';
+      const telegramKey = anonymizeTelegramId(tgUser.id, botToken);
       const current = await authUser(req);
-      let user = await db.get('SELECT * FROM users WHERE telegram_id = ?', [telegramId]);
+      let user = await db.get('SELECT * FROM users WHERE telegram_id = ?', [telegramKey]);
 
       if (!user && current && !current.telegram_id) {
         await db.run(
-          'UPDATE users SET telegram_id = ?, telegram_username = ?, display_name = ?, is_guest = 0 WHERE id = ?',
-          [telegramId, tgUser.username || null, displayName, current.id],
+          'UPDATE users SET telegram_id = ?, telegram_username = NULL, display_name = NULL, is_guest = 0 WHERE id = ?',
+          [telegramKey, current.id],
         );
         user = await db.get('SELECT * FROM users WHERE id = ?', [current.id]);
       } else if (!user) {
@@ -820,13 +823,13 @@ export async function createApp({
         await db.run(
           `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
-          [userId, null, null, telegramId, tgUser.username || null, displayName, 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
+          [userId, null, null, telegramKey, null, null, 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
         );
         user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
       } else {
         await db.run(
-          'UPDATE users SET telegram_username = ?, display_name = COALESCE(display_name, ?) WHERE id = ?',
-          [tgUser.username || null, displayName, user.id],
+          'UPDATE users SET telegram_username = NULL, display_name = NULL WHERE id = ?',
+          [user.id],
         );
         user = await db.get('SELECT * FROM users WHERE id = ?', [user.id]);
       }
@@ -879,8 +882,7 @@ export async function createApp({
         }
         prefs = saveOnboardingPrefs(prefs, body.prefs);
       }
-      const displayName = body.displayName ? String(body.displayName).trim().slice(0, 40) : user.display_name;
-      await db.run('UPDATE users SET prefs = ?, display_name = ? WHERE id = ?', [JSON.stringify(prefs), displayName, user.id]);
+      await db.run('UPDATE users SET prefs = ?, display_name = NULL WHERE id = ?', [JSON.stringify(prefs), user.id]);
       return send(res, 200, { user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])) });
     }
 

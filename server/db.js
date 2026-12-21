@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { anonymizeEmail, anonymizeTelegramId } from './telegram.js';
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS users (
@@ -241,7 +242,67 @@ function migrateSqliteErrors(db) {
   db.exec('ALTER TABLE errors_v2 RENAME TO errors');
 }
 
-function migrateSqlite(db) {
+function anonymizeUsersSqlite(db, botToken = '') {
+  db.exec('UPDATE users SET display_name = NULL, telegram_username = NULL WHERE display_name IS NOT NULL OR telegram_username IS NOT NULL');
+
+  const rawTgRows = db
+    .prepare("SELECT id, telegram_id FROM users WHERE telegram_id IS NOT NULL AND telegram_id NOT LIKE 'anon_%'")
+    .all();
+  for (const row of rawTgRows) {
+    const hashed = anonymizeTelegramId(row.telegram_id, botToken);
+    if (!hashed) continue;
+    const conflict = db.prepare('SELECT id FROM users WHERE telegram_id = ? AND id != ?').get(hashed, row.id);
+    if (conflict) {
+      db.prepare('UPDATE users SET telegram_id = NULL WHERE id = ?').run(row.id);
+    } else {
+      db.prepare('UPDATE users SET telegram_id = ? WHERE id = ?').run(hashed, row.id);
+    }
+  }
+
+  const rawEmailRows = db
+    .prepare("SELECT id, email FROM users WHERE email IS NOT NULL AND email NOT LIKE 'anon_email_%'")
+    .all();
+  for (const row of rawEmailRows) {
+    const hashed = anonymizeEmail(row.email, botToken);
+    if (!hashed) continue;
+    const conflict = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(hashed, row.id);
+    if (conflict) {
+      db.prepare('UPDATE users SET email = NULL WHERE id = ?').run(row.id);
+    } else {
+      db.prepare('UPDATE users SET email = ? WHERE id = ?').run(hashed, row.id);
+    }
+  }
+}
+
+async function anonymizeUsersPostgres(pool, botToken = '') {
+  await pool.query('UPDATE users SET display_name = NULL, telegram_username = NULL WHERE display_name IS NOT NULL OR telegram_username IS NOT NULL');
+
+  const rawTgRows = (await pool.query("SELECT id, telegram_id FROM users WHERE telegram_id IS NOT NULL AND telegram_id NOT LIKE 'anon_%'")).rows;
+  for (const row of rawTgRows) {
+    const hashed = anonymizeTelegramId(row.telegram_id, botToken);
+    if (!hashed) continue;
+    const conflict = (await pool.query('SELECT id FROM users WHERE telegram_id = $1 AND id != $2', [hashed, row.id])).rows[0];
+    if (conflict) {
+      await pool.query('UPDATE users SET telegram_id = NULL WHERE id = $1', [row.id]);
+    } else {
+      await pool.query('UPDATE users SET telegram_id = $1 WHERE id = $2', [hashed, row.id]);
+    }
+  }
+
+  const rawEmailRows = (await pool.query("SELECT id, email FROM users WHERE email IS NOT NULL AND email NOT LIKE 'anon_email_%'")).rows;
+  for (const row of rawEmailRows) {
+    const hashed = anonymizeEmail(row.email, botToken);
+    if (!hashed) continue;
+    const conflict = (await pool.query('SELECT id FROM users WHERE email = $1 AND id != $2', [hashed, row.id])).rows[0];
+    if (conflict) {
+      await pool.query('UPDATE users SET email = NULL WHERE id = $1', [row.id]);
+    } else {
+      await pool.query('UPDATE users SET email = $1 WHERE id = $2', [hashed, row.id]);
+    }
+  }
+}
+
+function migrateSqlite(db, botToken = '') {
   db.exec(SCHEMA_SQL);
   for (const [table, column, type] of SQLITE_MIGRATIONS) {
     if (!sqliteHasColumn(db, table, column)) {
@@ -249,6 +310,7 @@ function migrateSqlite(db) {
     }
   }
   migrateSqliteErrors(db);
+  anonymizeUsersSqlite(db, botToken);
 }
 
 function wrapSqlite(db) {
@@ -279,7 +341,7 @@ function postgresSsl(databaseUrl) {
   return { rejectUnauthorized: false };
 }
 
-async function openPostgres(databaseUrl) {
+async function openPostgres(databaseUrl, botToken = '') {
   const pg = await import('pg');
   const pool = new pg.default.Pool({
     connectionString: databaseUrl,
@@ -290,6 +352,7 @@ async function openPostgres(databaseUrl) {
   for (const sql of POSTGRES_MIGRATIONS) {
     await pool.query(sql);
   }
+  await anonymizeUsersPostgres(pool, botToken);
   return {
     kind: 'postgres',
     async exec(sql) {
@@ -316,13 +379,14 @@ async function openPostgres(databaseUrl) {
 export async function openStorage({
   dataPath,
   databaseUrl = process.env.DATABASE_URL || '',
+  botToken = process.env.TELEGRAM_BOT_TOKEN || '',
 } = {}) {
-  if (databaseUrl) return openPostgres(databaseUrl);
+  if (databaseUrl) return openPostgres(databaseUrl, botToken);
   if (!dataPath) throw new Error('Нужен путь к SQLite');
   fs.mkdirSync(path.dirname(dataPath), { recursive: true });
   const db = new DatabaseSync(dataPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  migrateSqlite(db);
+  migrateSqlite(db, botToken);
   return wrapSqlite(db);
 }

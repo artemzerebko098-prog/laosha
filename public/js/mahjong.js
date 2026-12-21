@@ -8,6 +8,7 @@ import {
   writeHighScore,
 } from '/shared/arcade.js';
 import { renderArcadeSummary } from './arcade.js';
+import { mascotImg } from './mascot.js';
 import { sfx, unlockAudio } from './sfx.js';
 
 let timer = 0;
@@ -250,7 +251,7 @@ export function renderMahjong(state, { esc }) {
       <div class="game-lobby">
         <button class="back-link" type="button" data-action="go-games">← К играм</button>
         <section class="hello">
-          <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+          ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
           <div>
             <p class="eyebrow">блиц</p>
             <h2>Маджонг-блиц</h2>

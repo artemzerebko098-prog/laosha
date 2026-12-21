@@ -1,3 +1,19 @@
+export const MASCOT = {
+  tea: '/img/laosha-tea.png',
+  happy: '/img/laosha-happy.png',
+  support: '/img/laosha-support.png',
+  write: '/img/laosha-write.png',
+  teach: '/img/laosha-teach.png',
+};
+
+export function mascotSrc(emotion = 'tea') {
+  return MASCOT[emotion] || MASCOT.tea;
+}
+
+export function mascotImg(emotion, className, alt = 'Лаоша') {
+  return `<img class="${className}" src="${mascotSrc(emotion)}" alt="${alt}">`;
+}
+
 const LINES = {
   streak: ['Молодец!', 'Отлично!', 'Так держать, давай вперёд!', 'Здорово, тоны на месте!', 'Хороший темп!'],
   session: ['Отличная сессия.', 'Так держать, давай вперёд!', 'Хороший темп!'],
@@ -23,7 +39,9 @@ function pick(kind) {
 export function praise(kind = 'streak') {
   const peek = document.getElementById('peek');
   const text = document.getElementById('peek-text');
+  const figure = peek?.querySelector('.peek-figure');
   if (!peek || !text) return;
+  if (figure) figure.src = kind === 'tea' ? MASCOT.tea : MASCOT.happy;
   text.textContent = pick(kind);
   peek.classList.add('show');
   window.clearTimeout(timer);

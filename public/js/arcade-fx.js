@@ -65,17 +65,17 @@ export function themeStage() {
   const light = document.documentElement.getAttribute('data-theme') === 'light';
   return {
     light,
-    skyTop: light ? '#F7F5F0' : '#111216',
-    skyBot: light ? '#F1EDE4' : '#191B21',
-    cloud: light ? 'rgba(255,255,255,0.7)' : 'rgba(244,241,234,0.06)',
-    lantern: light ? '#D44836' : '#D94E3B',
-    lanternDark: light ? '#A33224' : '#A33426',
-    gold: light ? '#D4A553' : '#D4A553',
-    ink: light ? '#1A1A1E' : '#F4F1EA',
-    muted: light ? '#7A7872' : '#8E929E',
+    skyTop: light ? '#F8F6F0' : '#111318',
+    skyBot: light ? '#F1EFE9' : '#1C1F26',
+    cloud: light ? 'rgba(255,255,255,0.7)' : 'rgba(246,244,238,0.06)',
+    lantern: light ? '#C83F32' : '#EF6250',
+    lanternDark: light ? '#A33228' : '#C44A3C',
+    gold: light ? '#C99A45' : '#E5BA66',
+    ink: light ? '#202124' : '#F6F4EE',
+    muted: light ? '#63666D' : '#B2B7C1',
     glow: 'transparent',
-    basket: light ? '#D4A553' : '#D4A553',
-    line: light ? 'rgba(26,26,30,0.18)' : 'rgba(244,241,234,0.18)',
+    basket: light ? '#C99A45' : '#E5BA66',
+    line: light ? 'rgba(32,33,36,0.18)' : 'rgba(246,244,238,0.18)',
   };
 }
 
@@ -130,7 +130,7 @@ export function drawLanternBody(ctx, x, y, hanzi, paint, { scale = 1, glow = fal
   ctx.strokeStyle = paint.gold;
   ctx.stroke();
   ctx.fillStyle = '#fff6e4';
-  ctx.font = `700 ${hanzi.length > 2 ? 13 : hanzi.length > 1 ? 16 : 20}px "Noto Serif SC", serif`;
+  ctx.font = `700 ${hanzi.length > 2 ? 13 : hanzi.length > 1 ? 16 : 20}px "Noto Sans SC", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(hanzi, 0, 3);

@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v8';
+const CACHE = 'laosha-shell-v9';
 const SHELL = [
   '/',
   '/index.html',
@@ -6,6 +6,7 @@ const SHELL = [
   '/js/app.js',
   '/js/audio.js',
   '/js/mascot.js',
+  '/js/icons.js',
   '/js/config.js',
   '/js/share.js',
   '/js/theme.js',
@@ -37,6 +38,14 @@ const SHELL = [
   '/icons/apple-touch-icon.png',
   '/images/laosha-avatar.jpg',
   '/images/laosha-praise.jpg',
+  '/img/laosha-tea.png',
+  '/img/laosha-happy.png',
+  '/img/laosha-support.png',
+  '/img/laosha-write.png',
+  '/img/laosha-teach.png',
+  '/img/game-catch.jpg',
+  '/img/game-lanterns.jpg',
+  '/img/game-mahjong.jpg',
 ];
 
 self.addEventListener('install', (event) => {

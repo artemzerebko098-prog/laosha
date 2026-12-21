@@ -1,5 +1,6 @@
 import { readHighScore } from '/shared/arcade.js';
 import { isMuted } from './sfx.js';
+import { mascotImg } from './mascot.js';
 
 export const GAMES = [
   {
@@ -7,7 +8,7 @@ export const GAMES = [
     action: 'open-catcher',
     title: 'Лаоша ловит иероглифы',
     blurb: 'Журавль с корзинкой ловит нужный знак среди фонариков.',
-    icon: '🏮',
+    cover: '/img/game-catch.jpg',
     tone: 'catcher',
   },
   {
@@ -15,7 +16,7 @@ export const GAMES = [
     action: 'open-lanterns',
     title: 'Лопай фонарики',
     blurb: 'Одной рукой лопайте фонарик, который подходит к подсказке.',
-    icon: '✨',
+    cover: '/img/game-lanterns.jpg',
     tone: 'lanterns',
   },
   {
@@ -23,7 +24,7 @@ export const GAMES = [
     action: 'open-mahjong',
     title: 'Маджонг-блиц',
     blurb: 'За 60 секунд собирайте пары: иероглиф и перевод или пиньинь.',
-    icon: '🀄',
+    cover: '/img/game-mahjong.jpg',
     tone: 'mahjong',
   },
 ];
@@ -65,7 +66,7 @@ export function renderGamesLobby() {
   const muted = isMuted();
   return `
     <section class="hello arcade-hello">
-      <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
+      ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
       <div>
         <p class="eyebrow">игры</p>
         <h2>Праздничная аркада</h2>
@@ -79,7 +80,7 @@ export function renderGamesLobby() {
     <div class="game-cards">
       ${GAMES.map((game) => `
         <button class="game-card ${game.tone}" type="button" data-action="${game.action}">
-          <span class="game-card-icon" aria-hidden="true">${game.icon}</span>
+          <img class="game-cover" src="${game.cover}" alt="">
           <span class="game-card-body">
             <strong>${game.title}</strong>
             <span>${game.blurb}</span>

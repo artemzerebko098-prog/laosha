@@ -179,6 +179,8 @@ function popLantern(state, lantern) {
   state.fx.shake = 1;
   teach(state, `Это было ${lantern.hanzi} — ${lantern.translation}`);
   hooks.haptic?.('error');
+  hooks.onMistake?.(state.target);
+  hooks.speak?.(state.target?.hanzi, 1);
   sfx.wrong();
   hooks.onHud?.();
   if (state.hearts <= 0) endGame(state);
@@ -196,6 +198,7 @@ function escapeLantern(state, lantern) {
   state.hearts = applyHearts(state.hearts, result.heartsDelta);
   teach(state, `Нужен был знак: ${state.target.hanzi} — ${state.target.translation}`);
   hooks.haptic?.('warning');
+  hooks.onMistake?.(state.target);
   sfx.miss();
   finishWave(state);
   hooks.onHud?.();

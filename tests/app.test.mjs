@@ -133,20 +133,25 @@ test('sm-2 again returns in ten minutes and good grows the interval', () => {
   const good = schedule({ ease: 2.5, repetitions: 0, interval_days: 0, lapses: 0 }, 'good', now);
   assert.equal(good.interval_days, 1);
   const later = schedule({ ease: good.ease, repetitions: good.repetitions, interval_days: good.interval_days, lapses: 0 }, 'good', now);
-  assert.equal(later.interval_days, 6);
+  assert.equal(later.interval_days, 3);
 });
 
 test('guest deck, review, notes, lesson import and email sync', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laosha-'));
-  const app = createApp({ dataPath: path.join(dir, 'test.sqlite'), botToken: BOT });
+  const app = await createApp({ dataPath: path.join(dir, 'test.sqlite'), botToken: BOT });
   const { server, port } = await listen(app);
   try {
     const health = await call(port, '/api/health');
     assert.equal(health.data.name, 'Лаоша');
+    assert.equal(health.data.storage, 'sqlite');
 
     const guest = await call(port, '/api/auth/guest', { method: 'POST', body: {} });
     assert.equal(guest.status, 200);
     const token = guest.data.token;
+    const empty = await call(port, '/api/cards', { token });
+    assert.equal(empty.data.cards.length, 0);
+    const starter = await call(port, '/api/cards/starter', { method: 'POST', token, body: {} });
+    assert.ok(starter.data.added >= 10);
     const cards = await call(port, '/api/cards', { token });
     assert.ok(cards.data.cards.length >= 10);
     const first = cards.data.cards[0];
@@ -239,10 +244,11 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, /rel="manifest"/);
     assert.match(html, /apple-touch-icon\.png/);
     assert.match(html, /apple-mobile-web-app-status-bar-style/);
-    assert.match(html, /data-nav="study"/);
+    assert.match(html, /data-nav="today"/);
     assert.match(html, /data-nav="games"/);
     assert.match(html, /data-nav="lessons"/);
     assert.match(html, /data-nav="profile"/);
+    assert.match(html, />Сегодня</);
     assert.match(html, />Игры</);
     assert.match(html, /data-action="share-app"/);
     assert.match(html, /aria-label="Поделиться приложением"/);
@@ -297,8 +303,9 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v4/);
+    assert.match(swBody, /laosha-shell-v5/);
     assert.match(swBody, /\/js\/share\.js/);
+    assert.match(swBody, /\/shared\/sentences\.js/);
 
     const css = await fetch(`http://127.0.0.1:${port}/css/app.css`);
     assert.equal(css.status, 200);
@@ -317,7 +324,7 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
 test('hanzi stroke data loads for a common character', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laosha-hanzi-'));
-  const app = createApp({ dataPath: path.join(dir, 'test.sqlite') });
+  const app = await createApp({ dataPath: path.join(dir, 'test.sqlite') });
   const { server, port } = await listen(app);
   try {
     const data = await call(port, `/api/hanzi/${encodeURIComponent('你')}`);

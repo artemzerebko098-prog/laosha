@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v4';
+const CACHE = 'laosha-shell-v5';
 const SHELL = [
   '/',
   '/index.html',
@@ -18,6 +18,12 @@ const SHELL = [
   '/js/lanterns.js',
   '/js/mahjong.js',
   '/shared/arcade.js',
+  '/shared/srs.js',
+  '/shared/pinyin.js',
+  '/shared/sentences.js',
+  '/shared/progress.js',
+  '/shared/clock.js',
+  '/shared/streak.js',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

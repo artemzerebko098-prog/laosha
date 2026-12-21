@@ -1,5 +1,7 @@
 import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/shared/pinyin.js';
 import { previewLabels } from '/shared/srs.js';
+import { checkSentence as sentenceMatches, dealTiles } from '/shared/sentences.js';
+import { teaSteps } from '/shared/progress.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, praise } from './mascot.js';
 import { CONTACTS } from './config.js';
@@ -7,7 +9,7 @@ import { copyAppLink, scoreShareText, shareApp } from './share.js';
 import { applyTheme, readTheme, toggleTheme } from './theme.js';
 import { closeTour, resetTourFlag, shouldShowTour, startTour } from './tour.js';
 import {
-  mountHandwriting, practiceItems, renderHandwriting, unmountHandwriting,
+  animateCurrentStrokes, mountHandwriting, peekCharacter, practiceItems, renderHandwriting, unmountHandwriting,
 } from './handwriting.js';
 import { renderGamesLobby } from './arcade.js';
 import {
@@ -32,8 +34,11 @@ const state = {
   lessons: [],
   dictionary: [],
   stats: null,
-  view: 'study',
+  errors: [],
+  seals: [],
+  view: 'today',
   lesson: null,
+  lessonQuiz: null,
   front: localStorage.getItem('laosha.front') || 'both',
   review: null,
   quiz: null,
@@ -48,10 +53,12 @@ const state = {
   mahjong: null,
   studyPane: 'practice',
   theme: readTheme(),
+  combo: 0,
 };
 
 const SUB = {
-  study: 'иероглифы без спешки',
+  today: 'план на сегодня',
+  study: 'план на сегодня',
   review: 'карточки',
   quiz: 'быстрый квиз',
   builder: 'сборка предложений',
@@ -63,6 +70,8 @@ const SUB = {
   words: 'ваша колода',
   lessons: 'короткие шаги',
   lesson: 'урок',
+  lessonQuiz: 'зачёт урока',
+  errors: 'работа над ошибками',
   profile: 'синхронизация',
   faq: 'вопросы и контакты',
 };
@@ -70,7 +79,7 @@ const SUB = {
 const FAQ = [
   {
     q: 'Как работает интервальное повторение?',
-    a: 'После карточки вы ставите оценку. «Снова» вернёт слово примерно через 10 минут. «Хорошо» и «Легко» отодвигают повтор на дни и недели. Чем спокойнее вспоминается слово, тем реже оно появляется.',
+    a: 'После карточки вы ставите оценку. «Снова» вернёт слово примерно через 10 минут. «Трудно» на новой карточке вернёт её через 12 часов, «Хорошо» — через день, «Легко» — через четыре дня. Чем спокойнее вспоминается слово, тем реже оно появляется.',
   },
   {
     q: 'Как перевернуть карточку и спрятать пиньинь?',
@@ -82,7 +91,7 @@ const FAQ = [
   },
   {
     q: 'Можно ли добавить слово без тонов?',
-    a: 'Да. Во вкладке «Учить» откройте «Мои слова», нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
+    a: 'Да. На экране «Сегодня» или в профиле откройте «Мои слова», нажмите «Добавить» и наберите ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
   },
   {
     q: 'Как синхронизировать колоду?',
@@ -140,14 +149,27 @@ function saveToken(token) {
   localStorage.setItem('laosha.token', token);
 }
 
+function localClock() {
+  const now = new Date();
+  const localDate = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+  return { localDate, tzOffset: now.getTimezoneOffset() };
+}
+
 async function api(path, options = {}) {
+  const clock = localClock();
   const res = await fetch(path, {
     method: options.method || 'GET',
     headers: {
       'Content-Type': 'application/json',
+      'X-Local-Date': clock.localDate,
+      'X-Timezone-Offset': String(clock.tzOffset),
       ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
     },
-    body: options.body ? JSON.stringify(options.body) : undefined,
+    body: options.body ? JSON.stringify({ ...clock, ...options.body }) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -159,11 +181,12 @@ async function api(path, options = {}) {
 }
 
 async function refreshAll() {
-  const [me, cards, lessons, dictionary] = await Promise.all([
+  const [me, cards, lessons, dictionary, errors] = await Promise.all([
     api('/api/me'),
     api('/api/cards'),
     api('/api/lessons'),
     api('/api/dictionary'),
+    api('/api/errors'),
   ]);
   state.user = me.user;
   state.stats = me.stats;
@@ -171,8 +194,68 @@ async function refreshAll() {
   state.cards = cards.cards;
   state.lessons = lessons.lessons;
   state.dictionary = dictionary.words;
+  state.errors = errors.errors || [];
+  state.seals = me.stats?.seals || [];
   if (me.user.prefs?.front) state.front = me.user.prefs.front;
   updateBadge();
+}
+
+async function reportActivity(kind, extra = {}) {
+  try {
+    const data = await api('/api/activity', { method: 'POST', body: { kind, ...extra } });
+    state.stats = data.stats;
+    if (data.seals?.length) {
+      toast(`Новая печать: ${data.seals.length}`);
+    }
+    if (data.streak?.usedFreeze) toast('Чашка-оберег сохранила серию дней');
+    if (data.streak?.awardedFreeze) toast('Лаоша подарил ещё одну чашку-оберег');
+    updateBadge();
+    maybeTeaPraise();
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function reportError(item, source) {
+  if (!item?.hanzi) return;
+  try {
+    const data = await api('/api/errors', {
+      method: 'POST',
+      body: {
+        hanzi: item.hanzi,
+        pinyin: item.pinyin || item.py || '',
+        translation: item.translation || item.ru || '',
+        dictId: item.dictId || item.id || null,
+        source,
+      },
+    });
+    if (data.cards) state.cards = data.cards;
+    if (data.stats) state.stats = data.stats;
+    const errors = await api('/api/errors');
+    state.errors = errors.errors || [];
+    updateBadge();
+  } catch {
+    /* ошибка записи не должна ломать практику */
+  }
+}
+
+function maybeTeaPraise() {
+  const tea = state.stats?.tea || teaSteps(state.stats?.daily);
+  if (tea?.filled >= 3 && !state.stats?.daily?.teaPraised) {
+    praise('tea');
+    reportActivity('tea');
+  }
+}
+
+function bumpCombo(ok) {
+  state.combo = ok ? (state.combo || 0) + 1 : 0;
+  return state.combo;
+}
+
+function comboHtml() {
+  if ((state.combo || 0) < 3) return '';
+  return `<p class="combo-banner">×${state.combo} подряд!</p>`;
 }
 
 function updateBadge() {
@@ -203,33 +286,81 @@ function frontToggle() {
     </div>`;
 }
 
-function studyPills() {
+function nextLesson() {
+  return state.lessons.find((lesson) => !lesson.completed) || state.lessons[0] || null;
+}
+
+function teaCupHtml(tea) {
+  const filled = tea?.filled || 0;
   return `
-    <div class="segment" role="tablist" aria-label="Раздел учёбы">
-      <button type="button" data-study-pane="practice" class="${state.studyPane === 'practice' ? 'on' : ''}">Практика</button>
-      <button type="button" data-study-pane="words" class="${state.studyPane === 'words' ? 'on' : ''}">Мои слова</button>
+    <div class="tea-cup ${filled >= 3 ? 'is-full' : ''}" data-fill="${filled}" aria-hidden="true">
+      <i class="tea-steam s1"></i><i class="tea-steam s2"></i><i class="tea-steam s3"></i>
+      <div class="tea-liquid" style="height:${Math.round((filled / 3) * 100)}%"></div>
     </div>`;
 }
 
-function renderStudyPractice() {
+function renderToday() {
   const due = dueCards().length;
   const total = state.cards.length;
+  const stats = state.stats || {};
+  const lesson = nextLesson();
+  const fresh = (stats.lessonsCompleted || 0) === 0;
+  const tea = stats.tea || teaSteps(stats.daily);
+  const errors = state.errors.length;
+  const challenge = stats.challenge;
   return `
     <section class="hello">
       <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
       <div>
         <p class="eyebrow">${esc(greeting())}</p>
-        <h2>${due ? `${due} ${plural(due, 'карточка', 'карточки', 'карточек')} к повторению` : 'На сегодня всё'}</h2>
-        <p>${due ? 'Лаоша уже разложил колоду. Можно начать сразу.' : 'Новых повторений нет. Можно пройти квиз, собрать фразу, прописи или открыть свои слова.'}</p>
+        <h2>${fresh ? 'Начнём с первого урока' : (due ? `${due} ${plural(due, 'карточка', 'карточки', 'карточек')} к повторению` : 'План на сегодня')}</h2>
+        <p>${fresh ? 'Сначала тоны и пиньинь. Слова попадут в колоду после зачёта, без спешки.' : 'Короткий план: чай, маршрут, повторение и один вызов дня.'}</p>
       </div>
     </section>
+    ${stats.welcomeBack ? `
+      <div class="callout welcome-back">
+        <strong>Разминка на 60 секунд</strong>
+        <p>Вы вернулись после паузы. Короткий квиз или две прописи — и можно спокойно продолжать.</p>
+        <button class="ghost" type="button" data-action="start-quiz">Размяться</button>
+      </div>` : ''}
+    ${fresh && lesson ? `<button class="primary" type="button" data-lesson="${esc(lesson.id)}">Начать Урок 1: Тоны и пиньинь</button>` : ''}
+    <section class="tea-card">
+      ${teaCupHtml(tea)}
+      <div>
+        <p class="eyebrow">ритуал дня</p>
+        <h3>Завари чай для Лаоши</h3>
+        <p class="lede">Три спокойных шага: 5 карточек, 2 прописи и один мини-раунд, урок или фраза.</p>
+        <ul class="tea-steps">
+          <li class="${tea.cards >= tea.cardsGoal ? 'done' : ''}">Карточки ${tea.cards}/${tea.cardsGoal}</li>
+          <li class="${tea.writes >= tea.writesGoal ? 'done' : ''}">Прописи ${tea.writes}/${tea.writesGoal}</li>
+          <li class="${tea.mini >= tea.miniGoal ? 'done' : ''}">Мини-раунд ${tea.mini}/${tea.miniGoal}</li>
+        </ul>
+      </div>
+    </section>
+    ${lesson && !fresh ? `<button class="primary" type="button" data-lesson="${esc(lesson.id)}">Продолжить маршрут (Урок ${lesson.number})</button>` : ''}
+    <div class="plan-grid">
+      <button class="mode" type="button" data-action="start-review" ${due ? '' : 'disabled'}>
+        <strong>Повторить по SRS (${due} ${plural(due, 'слово', 'слова', 'слов')})</strong>
+        <span>${due ? 'Интервальное повторение уже разложило колоду.' : 'Сейчас нет карточек к повторению.'}</span>
+      </button>
+      ${errors ? `
+        <button class="mode" type="button" data-action="start-errors">
+          <strong>Работа над ошибками (${errors})</strong>
+          <span>Слова, которые недавно не получились в квизе, прописях, фразах или играх.</span>
+        </button>` : ''}
+      ${challenge ? `
+        <div class="mode challenge-card">
+          <strong>Вызов дня</strong>
+          <span>${esc(challenge.title)}</span>
+          <em>${challenge.done ? 'Готово · маленький знак дня ваш' : `${challenge.current || 0} / ${challenge.goal}`}</em>
+        </div>` : ''}
+    </div>
     ${frontToggle()}
-    <button class="primary" type="button" data-action="start-review" ${due ? '' : 'disabled'}>${due ? 'Начать повторение' : 'Повторять пока нечего'}</button>
     <div class="modes">
-      <button class="mode" type="button" data-action="start-review">
+      ${due ? `<button class="mode" type="button" data-action="start-review">
         <strong>Карточки</strong>
         <span>Переворот, оценка и интервальное повторение. В колоде ${total} ${plural(total, 'слово', 'слова', 'слов')}.</span>
-      </button>
+      </button>` : ''}
       <button class="mode" type="button" data-action="start-quiz">
         <strong>Быстрый квиз</strong>
         <span>Десять вопросов: иероглиф, перевод и пиньинь.</span>
@@ -242,11 +373,20 @@ function renderStudyPractice() {
         <strong>Прописи</strong>
         <span>Пишите иероглиф пальцем по сетке и настоящему порядку черт.</span>
       </button>
-    </div>`;
+      <button class="mode" type="button" data-action="open-words">
+        <strong>Мои слова</strong>
+        <span>Колода, поиск и ручное добавление. Сейчас ${total} ${plural(total, 'слово', 'слова', 'слов')}.</span>
+      </button>
+      ${fresh ? `<button class="mode" type="button" data-action="add-starter">
+        <strong>Добавить стартовый набор</strong>
+        <span>Если основы уже знакомы, можно сразу положить первые слова в повторение.</span>
+      </button>` : ''}
+    </div>
+    <p class="meta streak-line">${stats.streak || 0} ${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд · чашек-оберегов: ${stats.streakFreezes || 0}</p>`;
 }
 
 function renderStudy() {
-  return `${studyPills()}${state.studyPane === 'words' ? renderWords() : renderStudyPractice()}`;
+  return state.studyPane === 'words' ? renderWords() : renderToday();
 }
 
 function currentCard() {
@@ -273,7 +413,7 @@ function renderReview() {
   const session = state.review;
   if (!session || !session.queue.length) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
       <div class="summary">
         <p class="eyebrow">сессия закончена</p>
         <h2>${session?.reviewed ? 'Хорошая работа' : 'Колода спокойна'}</h2>
@@ -295,7 +435,8 @@ function renderReview() {
   const total = session.reviewed + session.queue.length;
   const showPinyinFront = state.front === 'both';
   return `
-    <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    ${comboHtml()}
     <div class="progress-line"><i style="width:${Math.round((done / Math.max(total, 1)) * 100)}%"></i></div>
     <p class="meta">${done + 1} из ${total}</p>
     ${frontToggle()}
@@ -334,7 +475,7 @@ function renderQuiz() {
   if (quiz.done) {
     const pct = Math.round((quiz.score / quiz.questions.length) * 100);
     return `
-      <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
       <div class="summary">
         <p class="eyebrow">квиз закончен</p>
         <h2>${quiz.score} из ${quiz.questions.length}</h2>
@@ -352,11 +493,17 @@ function renderQuiz() {
     'hanzi-py': 'Какой пиньинь у этого иероглифа?',
   };
   return `
-    <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    ${comboHtml()}
     <div class="progress-line"><i style="width:${Math.round((quiz.index / quiz.questions.length) * 100)}%"></i></div>
     <p class="meta">${quiz.index + 1} из ${quiz.questions.length}</p>
     <p class="eyebrow" style="text-align:center;margin-top:12px">${labels[question.type]}</p>
     ${quizPrompt(question)}
+    <div class="row" style="justify-content:center;margin-bottom:10px">
+      <button class="icon-btn" type="button" data-speak-text="${esc(question.card.hanzi)}" aria-label="Прослушать">
+        <svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg>
+      </button>
+    </div>
     <div class="stack">
       ${question.options.map((option) => {
         let cls = 'option';
@@ -375,7 +522,8 @@ function renderBuilder() {
   if (!b) return '<p class="empty">Собираю фразы…</p>';
   const lessons = state.sentences?.lessons || [];
   return `
-    <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    ${comboHtml()}
     <p class="eyebrow">сборка предложений</p>
     <div class="filters" id="builder-filters">
       <button class="chip ${b.lessonId === 'open' ? 'on' : ''}" type="button" data-builder-lesson="open">Открытые</button>
@@ -426,7 +574,10 @@ function wordRows(cards) {
 }
 
 function renderWords() {
+  const back = state.wordsFrom === 'profile' ? 'go-profile' : 'go-study';
+  const backLabel = state.wordsFrom === 'profile' ? '← К профилю' : '← На сегодня';
   return `
+    <button class="back-link" type="button" data-action="${back}">${backLabel}</button>
     <div class="row">
       <h2 class="grow">Мои слова</h2>
       <button class="ghost" type="button" data-action="add-word">Добавить</button>
@@ -520,8 +671,8 @@ function renderLesson() {
       ${lesson.sentences.map((sentence) => `<div class="callout"><strong>${esc(sentence.ru)}</strong><p>${esc(sentence.tiles.map((tile) => tile.zh).join(' '))} · ${esc(sentence.tiles.map((tile) => tile.py).join(' '))}</p></div>`).join('')}
     </div>
     <div class="stack" style="margin-top:16px">
-      <button class="primary" type="button" data-action="import-lesson">Добавить слова урока в повторение</button>
-      <button class="ghost" type="button" data-action="toggle-lesson">${lesson.completed ? 'Снять отметку «пройден»' : 'Отметить урок пройденным'}</button>
+      <button class="primary" type="button" data-action="start-lesson-quiz">${lesson.completed ? 'Пройти зачёт ещё раз' : 'Зачёт: мини-квиз урока'}</button>
+      <button class="ghost" type="button" data-action="import-lesson">Добавить слова урока в повторение</button>
       <button class="ghost" type="button" data-action="builder-lesson">Собрать фразы этого урока</button>
     </div>
     <p class="empty" id="import-note"></p>`;
@@ -545,7 +696,7 @@ function renderFaq() {
     <div class="contact-card">
       <p class="eyebrow">контакты и обратная связь</p>
       <h3>Напишите нам</h3>
-      <p class="lede">Почта и Telegram задаются в одном месте в настройках приложения. Сейчас это учебные адреса-заглушки.</p>
+      <p class="lede">Если ответа нет в справке, напишите на почту или в Telegram.</p>
       <div class="stack" style="margin-top:12px">
         <a class="primary" href="mailto:${esc(mail)}" style="display:grid;place-items:center;text-decoration:none">Написать на ${esc(mail)}</a>
         <a class="ghost" href="${esc(CONTACTS.telegramUrl)}" target="_blank" rel="noopener noreferrer" style="display:grid;place-items:center;text-decoration:none">Telegram @${esc(telegram)}</a>
@@ -599,6 +750,22 @@ function renderProfile() {
       <div class="stat"><b>${stats.learned || 0}</b><span>уже закрепились</span></div>
       <div class="stat"><b>${stats.streak || 0}</b><span>${plural(stats.streak || 0, 'день', 'дня', 'дней')} подряд</span></div>
     </div>
+    <div class="stack" style="margin-bottom:16px">
+      <button class="ghost" type="button" data-action="open-words">Мои слова</button>
+    </div>
+    <section class="seals-shelf">
+      <p class="eyebrow">полка Лаоши</p>
+      <h3>Печати и чайные знаки</h3>
+      <p class="lede">Красные печати открываются за настоящие шаги: урок, слова, прописи и спокойная серия дней. Чашек-оберегов сейчас: ${stats.streakFreezes || 0}.</p>
+      <div class="seal-grid">
+        ${(state.stats?.sealShelf || defaultSeals()).map((seal) => `
+          <div class="seal ${seal.unlocked ? 'on' : ''}">
+            <b>${esc(seal.glyph)}</b>
+            <strong>${esc(seal.title)}</strong>
+            <span>${esc(seal.hint)}</span>
+          </div>`).join('')}
+      </div>
+    </section>
     <div class="callout">
       <strong>Telegram</strong>
       <p>${inTelegram ? `Вы в Telegram${user.telegramUsername ? ` как @${esc(user.telegramUsername)}` : ''}. Прогресс привязан к этому аккаунту.` : 'Откройте Лаошу из Telegram — вход произойдёт сам, без пароля.'}</p>
@@ -614,6 +781,75 @@ function renderProfile() {
     </form>
     ${user.isGuest ? '' : '<button class="danger" style="margin-top:12px" type="button" data-action="logout">Выйти</button>'}
     <p class="empty">Уроков пройдено: ${stats.lessonsCompleted || 0} из ${stats.lessonsTotal || 8}. Повторений сегодня: ${stats.reviewsToday || 0}.</p>`;
+}
+
+function defaultSeals() {
+  return [
+    { id: 'first-sip', title: 'Первый глоток', hint: 'Пройдите первый урок', glyph: '茶', unlocked: state.seals.includes('first-sip') },
+    { id: 'tone-master', title: 'Мастер тонов', hint: 'Зачёт по уроку 1', glyph: '声', unlocked: state.seals.includes('tone-master') },
+    { id: 'chars-25', title: 'Первые 25 иероглифов', hint: '25 знаков в колоде', glyph: '字', unlocked: state.seals.includes('chars-25') },
+    { id: 'words-50', title: 'Первые 50 слов', hint: '50 слов в колоде', glyph: '词', unlocked: state.seals.includes('words-50') },
+    { id: 'calligrapher', title: 'Каллиграф', hint: '10 прописей по памяти', glyph: '书', unlocked: state.seals.includes('calligrapher') },
+    { id: 'days-5', title: '5 дней с Лаошей', hint: 'Пять дней подряд', glyph: '日', unlocked: state.seals.includes('days-5') },
+    { id: 'perfect-quiz', title: 'Без ошибок', hint: 'Идеальный квиз', glyph: '满', unlocked: state.seals.includes('perfect-quiz') },
+  ];
+}
+
+function renderLessonQuiz() {
+  const quiz = state.lessonQuiz;
+  const lesson = state.lesson;
+  if (!quiz || !lesson) return '<p class="empty">Готовлю зачёт…</p>';
+  if (quiz.done) {
+    return `
+      <button class="back-link" type="button" data-action="back-lesson">← К уроку</button>
+      <div class="summary">
+        <p class="eyebrow">зачёт урока</p>
+        <h2>${quiz.score} из ${quiz.questions.length}</h2>
+        <p class="lede">${quiz.passed ? 'Урок засчитан. Слова уже можно повторять в колоде.' : 'Пока меньше 75%. Можно спокойно перечитать урок и пройти зачёт ещё раз.'}</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        ${quiz.passed && quiz.nextLesson ? `<button class="primary" type="button" data-lesson="${esc(quiz.nextLesson.id)}">Дальше: урок ${quiz.nextLesson.number}</button>` : ''}
+        <button class="${quiz.passed ? 'ghost' : 'primary'}" type="button" data-action="start-lesson-quiz">Ещё раз</button>
+        <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
+      </div>`;
+  }
+  const question = quiz.questions[quiz.index];
+  return `
+    <button class="back-link" type="button" data-action="back-lesson">← К уроку</button>
+    ${comboHtml()}
+    <p class="eyebrow">зачёт · ${quiz.index + 1} из ${quiz.questions.length}</p>
+    <h2>${esc(question.q)}</h2>
+    <div class="stack" style="margin-top:14px">
+      ${question.options.map((option) => {
+        let cls = 'option';
+        if (quiz.picked != null) {
+          if (option === question.correct) cls += ' correct';
+          else if (option === quiz.picked) cls += ' wrong';
+        }
+        return `<button class="${cls}" type="button" data-lesson-option="${esc(option)}" ${quiz.picked != null ? 'disabled' : ''}>${esc(option)}</button>`;
+      }).join('')}
+    </div>
+    ${quiz.picked != null ? `<button class="primary" style="margin-top:14px" type="button" data-action="lesson-quiz-next">${quiz.index + 1 === quiz.questions.length ? 'Итог' : 'Дальше'}</button>` : ''}`;
+}
+
+function renderErrors() {
+  const items = state.errors;
+  return `
+    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+    <p class="eyebrow">работа над ошибками</p>
+    <h2>${items.length ? `${items.length} ${plural(items.length, 'слово', 'слова', 'слов')}` : 'Очередь пуста'}</h2>
+    <p class="lede">Сюда попадают промахи из квиза, прописей, сборки фраз и игр. Повторите слово и отметьте, что оно снова на месте.</p>
+    <div class="stack" style="margin-top:14px">
+      ${items.map((item) => `
+        <div class="word error-row">
+          <span class="hanzi-sm">${esc(item.hanzi)}</span>
+          <strong>${esc(item.translation)}</strong>
+          <em>${esc(item.pinyin)}</em>
+          <button class="chip" type="button" data-speak-text="${esc(item.hanzi)}">Слушать</button>
+          <button class="chip" type="button" data-resolve-error="${esc(item.hanzi)}">Получилось</button>
+        </div>`).join('') || '<p class="empty">Сейчас ошибок нет.</p>'}
+      ${items.length ? '<button class="primary" type="button" data-action="start-review">Повторить карточки</button>' : ''}
+    </div>`;
 }
 
 function currentArcade() {
@@ -638,17 +874,18 @@ function render() {
   if (state.view !== 'mahjong') unmountMahjong();
   const arcade = currentArcade();
   view.classList.toggle('game-lock', Boolean(arcade?.playing));
-  document.getElementById('brand-sub').textContent = SUB[state.view] || SUB.study;
+  document.getElementById('brand-sub').textContent = SUB[state.view] || SUB.today;
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const nav = button.getAttribute('data-nav');
     const active = nav === state.view
-      || (nav === 'study' && ['review', 'quiz', 'builder', 'write', 'words'].includes(state.view))
+      || (nav === 'today' && ['today', 'study', 'review', 'quiz', 'builder', 'write', 'words', 'errors'].includes(state.view))
       || (nav === 'games' && ['catcher', 'lanterns', 'mahjong'].includes(state.view))
-      || (nav === 'lessons' && state.view === 'lesson')
-      || (nav === 'profile' && state.view === 'faq');
+      || (nav === 'lessons' && ['lesson', 'lessonQuiz'].includes(state.view))
+      || (nav === 'profile' && ['faq', 'words'].includes(state.view) && state.wordsFrom === 'profile');
     button.classList.toggle('on', active);
   });
   const map = {
+    today: renderToday,
     study: renderStudy,
     review: renderReview,
     quiz: renderQuiz,
@@ -659,14 +896,16 @@ function render() {
     lanterns: () => renderLanterns(state.lanterns, { esc, pyHtml }),
     mahjong: () => renderMahjong(state.mahjong, { esc, pyHtml }),
     words: renderWords,
+    errors: renderErrors,
     lessons: renderLessons,
     lesson: renderLesson,
+    lessonQuiz: renderLessonQuiz,
     profile: renderProfile,
     faq: renderFaq,
   };
-  view.innerHTML = (map[state.view] || renderStudy)();
+  view.innerHTML = (map[state.view] || renderToday)();
   updateBadge();
-  if (state.view === 'words' || (state.view === 'study' && state.studyPane === 'words')) bindWords();
+  if (state.view === 'words') bindWords();
   if (state.view === 'profile') bindProfile();
   if (state.view === 'write' && state.write && !state.write.done) bindHandwriting();
   if (state.view === 'catcher') bindCatcher();
@@ -684,6 +923,7 @@ function currentWriteCharDone() {
     return;
   }
   praise('write');
+  reportActivity('write', { count: 1, memory: session.level === 'memory' });
   if (session.index + 1 >= session.items.length) {
     session.done = true;
     render();
@@ -729,6 +969,10 @@ function bindHandwriting() {
         }, 1100);
       },
       onCharComplete: currentWriteCharDone,
+      onMistake: () => {
+        const item = state.write?.items[state.write.index];
+        if (item) reportError(item, 'handwriting');
+      },
     });
   });
 }
@@ -740,10 +984,15 @@ function bindCatcher() {
     mountCatcher(state.game, {
       haptic,
       praise,
+      speak,
+      onMistake: (item) => reportError(item, 'catcher'),
       onHud: () => {
         if (!refreshCatcherHud(state.game, { esc, pyHtml })) render();
       },
-      onOver: () => render(),
+      onOver: () => {
+        reportActivity('game', { score: state.game?.score || 0 });
+        render();
+      },
     });
     if (state.game.pendingStart) {
       state.game.pendingStart = false;
@@ -760,10 +1009,15 @@ function bindLanterns() {
     mountLanterns(state.lanterns, {
       haptic,
       praise,
+      speak,
+      onMistake: (item) => reportError(item, 'lanterns'),
       onHud: () => {
         if (!refreshLanternHud(state.lanterns, { esc, pyHtml })) render();
       },
-      onOver: () => render(),
+      onOver: () => {
+        reportActivity('game', { score: state.lanterns?.score || 0 });
+        render();
+      },
     });
     if (state.lanterns.pendingStart) {
       state.lanterns.pendingStart = false;
@@ -784,10 +1038,15 @@ function bindMahjong() {
     mountMahjong(state.mahjong, {
       haptic,
       praise,
+      speak,
+      onMistake: (item) => reportError(item, 'mahjong'),
       onHud: () => {
         if (!refreshMahjongHud(state.mahjong, { esc, pyHtml })) render();
       },
-      onOver: () => render(),
+      onOver: () => {
+        reportActivity('game', { score: state.mahjong?.score || 0 });
+        render();
+      },
     });
   });
 }
@@ -867,6 +1126,7 @@ function bindProfile() {
 function closeSheet() {
   sheetRoot.hidden = true;
   sheetRoot.innerHTML = '';
+  sheetRoot.onclick = null;
 }
 
 function openSheet(title, body, bind) {
@@ -874,12 +1134,18 @@ function openSheet(title, body, bind) {
   sheetRoot.innerHTML = `
     <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="handle"></div>
-      <h3>${esc(title)}</h3>
+      <div class="share-sheet-head">
+        <h3>${esc(title)}</h3>
+        <button class="icon-btn share-sheet-close" type="button" data-sheet-close aria-label="Закрыть">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
       ${body}
     </div>`;
   sheetRoot.onclick = (event) => {
     if (event.target === sheetRoot) closeSheet();
   };
+  sheetRoot.querySelector('[data-sheet-close]')?.addEventListener('click', closeSheet);
   bind?.(sheetRoot);
 }
 
@@ -1060,6 +1326,7 @@ async function play(text, rate, button) {
 function startReview() {
   const queue = dueCards().slice(0, 20);
   state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false };
+  state.combo = 0;
   dismissPraise();
   state.view = 'review';
   render();
@@ -1145,13 +1412,10 @@ function dealSentence(lessonId, previousId) {
   const choices = list.filter((item) => item.id !== previousId);
   const sentence = (choices.length ? choices : list)[Math.floor(Math.random() * (choices.length || list.length))] || null;
   if (!sentence) return null;
-  const tiles = sentence.tiles.map((tile, index) => ({ ...tile, uid: `${sentence.id}-${index}` }));
-  let pool = shuffle(tiles);
-  if (tiles.length > 1 && pool.map((tile) => tile.zh).join('') === sentence.zh) pool = shuffle(tiles);
   return {
     lessonId: lessonId || 'open',
     sentence,
-    pool,
+    pool: dealTiles(sentence),
     placed: [],
     hint: state.builder?.hint || false,
     result: '',
@@ -1182,10 +1446,14 @@ async function rateCard(rating) {
       const insertAt = Math.min(2, session.queue.length);
       session.queue.splice(insertAt, 0, data.card);
       session.goodStreak = 0;
+      bumpCombo(false);
+      reportError(card, 'cards');
     } else if (rating === 'good' || rating === 'easy') {
       session.goodStreak += 1;
+      bumpCombo(true);
     } else {
       session.goodStreak = 0;
+      bumpCombo(true);
     }
     haptic(rating === 'again' ? 'warning' : 'light');
     let praised = false;
@@ -1193,6 +1461,7 @@ async function rateCard(rating) {
       praise('streak');
       praised = true;
     }
+    if (state.combo >= 3 && state.combo % 3 === 0) praise('streak');
     if (!session.queue.length && session.reviewed && !praised) {
       praise('session');
       session.finishedPraised = true;
@@ -1212,11 +1481,15 @@ function answerQuiz(option) {
   if (correct) {
     quiz.score += 1;
     quiz.streak += 1;
+    bumpCombo(true);
     haptic('success');
+    play(question.card.hanzi, 1);
   } else {
     quiz.streak = 0;
     quiz.misses.push(question.card);
+    bumpCombo(false);
     haptic('error');
+    reportError(question.card, 'quiz');
   }
   if (quiz.streak >= 3 && quiz.streak % 3 === 0) {
     praise('quiz');
@@ -1232,6 +1505,10 @@ function nextQuiz() {
     quiz.done = true;
     const good = quiz.score / quiz.questions.length >= 0.7;
     if (good && !quiz.praised) praise('quiz');
+    reportActivity('quiz', {
+      score: quiz.score,
+      perfect: quiz.score === quiz.questions.length,
+    });
     render();
     return;
   }
@@ -1249,17 +1526,28 @@ function checkSentence() {
     render();
     return;
   }
-  const answer = b.placed.map((tile) => tile.zh).join('');
-  if (answer === b.sentence.zh) {
+  if (sentenceMatches(b.placed, b.sentence)) {
     b.ok = true;
     b.result = b.sentence.explain;
+    bumpCombo(true);
     haptic('success');
     praise('sentence');
     play(b.sentence.zh, 1);
+    reportActivity('sentence', { clean: true });
   } else {
     b.ok = false;
     b.result = 'Порядок пока другой. Можно поправить плитки и проверить ещё раз.';
+    bumpCombo(false);
     haptic('error');
+    const missed = b.sentence.tiles[0];
+    reportError({
+      hanzi: b.sentence.zh,
+      pinyin: b.sentence.py,
+      translation: b.sentence.ru,
+    }, 'sentence');
+    if (missed) {
+      reportError({ hanzi: missed.zh, pinyin: missed.py, translation: b.sentence.ru }, 'sentence');
+    }
   }
   render();
 }
@@ -1285,8 +1573,112 @@ view.addEventListener('click', async (event) => {
   if (target.dataset.action === 'go-study') {
     dismissPraise();
     leavePractice();
-    state.view = 'study';
+    state.view = 'today';
+    state.studyPane = 'practice';
     render();
+    return;
+  }
+  if (target.dataset.action === 'open-words') {
+    state.wordsFrom = state.view === 'profile' ? 'profile' : 'today';
+    state.view = 'words';
+    render();
+    return;
+  }
+  if (target.dataset.action === 'add-starter') {
+    try {
+      const data = await api('/api/cards/starter', { method: 'POST', body: {} });
+      state.cards = data.cards;
+      state.stats = data.stats;
+      toast(`В колоду добавлено ${data.added}`);
+      updateBadge();
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.action === 'start-errors') {
+    state.view = 'errors';
+    render();
+    return;
+  }
+  if (target.dataset.action === 'back-lesson') {
+    state.view = 'lesson';
+    render();
+    return;
+  }
+  if (target.dataset.action === 'start-lesson-quiz' && state.lesson) {
+    const questions = state.lesson.quiz || [];
+    if (questions.length < 4) {
+      toast('Для этого урока зачёт ещё не готов');
+      return;
+    }
+    state.lessonQuiz = { questions, index: 0, picked: null, score: 0, answers: [], done: false, passed: false };
+    state.combo = 0;
+    state.view = 'lessonQuiz';
+    render();
+    return;
+  }
+  if (target.dataset.lessonOption && state.lessonQuiz) {
+    const quiz = state.lessonQuiz;
+    if (quiz.picked != null || quiz.done) return;
+    const question = quiz.questions[quiz.index];
+    quiz.picked = target.dataset.lessonOption;
+    quiz.answers[quiz.index] = quiz.picked;
+    const correct = quiz.picked === question.correct;
+    if (correct) {
+      quiz.score += 1;
+      bumpCombo(true);
+      haptic('success');
+    } else {
+      bumpCombo(false);
+      haptic('error');
+    }
+    render();
+    return;
+  }
+  if (target.dataset.action === 'lesson-quiz-next' && state.lessonQuiz) {
+    const quiz = state.lessonQuiz;
+    if (quiz.picked == null) return;
+    if (quiz.index + 1 >= quiz.questions.length) {
+      try {
+        const data = await api(`/api/lessons/${state.lesson.id}/quiz`, {
+          method: 'POST',
+          body: { answers: quiz.answers },
+        });
+        quiz.done = true;
+        quiz.passed = data.passed;
+        quiz.score = data.score;
+        state.stats = data.stats;
+        state.cards = data.cards;
+        const listItem = state.lessons.find((item) => item.id === state.lesson.id);
+        if (listItem && data.passed) listItem.completed = true;
+        if (data.passed) {
+          state.lesson.completed = true;
+          praise('lesson');
+          state.sentences = null;
+        }
+        quiz.nextLesson = state.lessons.find((item) => !item.completed) || null;
+        await refreshAll();
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+      return;
+    }
+    quiz.index += 1;
+    quiz.picked = null;
+    render();
+    return;
+  }
+  if (target.dataset.resolveError) {
+    try {
+      await api('/api/errors/resolve', { method: 'POST', body: { hanzi: target.dataset.resolveError } });
+      state.errors = state.errors.filter((item) => item.hanzi !== target.dataset.resolveError);
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
     return;
   }
   if (target.dataset.action === 'go-games') {
@@ -1298,7 +1690,7 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.studyPane) {
     state.studyPane = target.dataset.studyPane === 'words' ? 'words' : 'practice';
-    state.view = 'study';
+    state.view = target.dataset.studyPane === 'words' ? 'words' : 'today';
     render();
     return;
   }
@@ -1358,6 +1750,22 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'write-skip') {
     skipWriteItem();
+    return;
+  }
+  if (target.dataset.action === 'write-animate' && state.write) {
+    animateCurrentStrokes(state.write);
+    return;
+  }
+  if (target.dataset.action === 'write-peek' && state.write) {
+    peekCharacter(state.write);
+    return;
+  }
+  if (target.dataset.writePick && state.write) {
+    const [index, charIndex] = target.dataset.writePick.split(':').map(Number);
+    state.write.index = index;
+    state.write.charIndex = charIndex;
+    state.write.done = false;
+    render();
     return;
   }
   if (target.dataset.gameMode && state.view === 'catcher' && state.game) {
@@ -1533,22 +1941,6 @@ view.addEventListener('click', async (event) => {
     }
     return;
   }
-  if (target.dataset.action === 'toggle-lesson' && state.lesson) {
-    try {
-      const completed = !state.lesson.completed;
-      const data = await api(`/api/lessons/${state.lesson.id}/complete`, { method: 'POST', body: { completed } });
-      state.lesson.completed = data.completed;
-      state.stats = data.stats;
-      const listItem = state.lessons.find((item) => item.id === state.lesson.id);
-      if (listItem) listItem.completed = data.completed;
-      state.sentences = null;
-      if (data.completed) praise('lesson');
-      render();
-    } catch (error) {
-      toast(error.message);
-    }
-    return;
-  }
   if (target.dataset.action === 'builder-lesson' && state.lesson) {
     try { await startBuilder(state.lesson.id); } catch (error) { toast(error.message); }
     return;
@@ -1581,7 +1973,7 @@ document.querySelector('.tabbar').addEventListener('click', (event) => {
   dismissPraise();
   leavePractice();
   const nav = button.getAttribute('data-nav');
-  if (nav === 'study') state.studyPane = state.studyPane || 'practice';
+  if (nav === 'today') state.studyPane = 'practice';
   state.view = nav;
   render();
 });
@@ -1609,7 +2001,7 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.token) {
     refreshAll().then(() => {
-      if (['study', 'words', 'games', 'lessons', 'profile'].includes(state.view)) render();
+      if (['today', 'study', 'words', 'games', 'lessons', 'profile', 'errors'].includes(state.view)) render();
     }).catch(() => {});
   }
 });

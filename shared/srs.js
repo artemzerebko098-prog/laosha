@@ -53,9 +53,13 @@ export function schedule(card, rating, now = new Date()) {
 
   if (rating === 'hard') {
     ease = Math.max(1.3, ease - 0.15);
-    interval = repetitions === 0 || interval < 1
-      ? 1
-      : Math.max(1, Math.round(interval * 1.2 * 10) / 10);
+    if (repetitions === 0 || interval < 1) {
+      interval = 0.5;
+      repetitions = 1;
+      ease = Math.round(Math.max(1.3, ease) * 100) / 100;
+      return pack(ease, repetitions, interval, lapses, new Date(now.getTime() + 12 * 60 * 60 * 1000));
+    }
+    interval = Math.max(1, Math.round(interval * 1.2 * 10) / 10);
     repetitions = Math.max(1, repetitions);
   } else if (rating === 'good' || rating === 'easy') {
     const quality = rating === 'easy' ? 5 : 4;
@@ -65,7 +69,7 @@ export function schedule(card, rating, now = new Date()) {
       else if (repetitions === 1) interval = 7;
       else interval = Math.max(1, Math.round(interval * ease * 1.3));
     } else if (repetitions === 0) interval = 1;
-    else if (repetitions === 1) interval = 6;
+    else if (repetitions === 1) interval = 3;
     else interval = Math.max(1, Math.round(interval * ease));
     repetitions += 1;
   } else {

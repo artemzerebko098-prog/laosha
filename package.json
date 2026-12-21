@@ -11,6 +11,7 @@
     "node": ">=22"
   },
   "dependencies": {
-    "hanzi-writer": "^3.7.3"
+    "hanzi-writer": "^3.7.3",
+    "pg": "^8.23.1"
   }
 }

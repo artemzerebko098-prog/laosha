@@ -1,8 +1,8 @@
 /** Контакты для экрана «Частые вопросы». Поменяйте значения здесь. */
 export const CONTACTS = {
-  email: 'hello@laosha.example',
-  telegram: 'laosha_support',
-  telegramUrl: 'https://t.me/laosha_support',
+  email: 'artemzerebko098@gmail.com',
+  telegram: 'target_dom',
+  telegramUrl: 'https://t.me/target_dom',
 };
 
 /**

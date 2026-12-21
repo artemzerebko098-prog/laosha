@@ -323,8 +323,8 @@ function bindCanvas() {
   });
 }
 
-export function createCatcherSession(cards, dictionary, promptMode = 'ru') {
-  const pool = gamePool(cards, dictionary);
+export function createCatcherSession(cards, dictionary, promptMode = 'ru', poolOptions = {}) {
+  const pool = gamePool(cards, dictionary, poolOptions);
   return {
     kind: 'catcher',
     pool,
@@ -427,7 +427,8 @@ export function renderCatcher(state, helpers) {
   if (state.pool.length < 4) {
     return `
       <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <p class="empty">Для игры нужно хотя бы четыре слова в колоде или словаре.</p>`;
+      <p class="empty">Для игры нужно хотя бы четыре изученных слова. Пройдите урок 1 или включите свободную практику.</p>
+      <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
   }
   if (!state.playing && !state.over) {
     return `

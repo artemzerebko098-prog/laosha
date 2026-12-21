@@ -1,7 +1,23 @@
 import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/shared/pinyin.js';
 import { previewLabels } from '/shared/srs.js';
 import { checkSentence as sentenceMatches, dealTiles } from '/shared/sentences.js';
-import { teaSteps } from '/shared/progress.js';
+import { dailyPlan, teaSteps } from '/shared/progress.js';
+import {
+  answersInOriginalOrder,
+  isCorrectPick,
+  missedQuestionIds,
+  optionText,
+  prepareQuiz,
+} from '/shared/quiz.js';
+import {
+  cardsForScope,
+  emptyPracticeCopy,
+  filterSentencesByCards,
+  knowledgeProgress,
+  lessonButtonLabel,
+  PRACTICE_SCOPES,
+  todayPrimaryAction,
+} from '/shared/study.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, praise } from './mascot.js';
 import { CONTACTS } from './config.js';
@@ -54,6 +70,7 @@ const state = {
   studyPane: 'practice',
   theme: readTheme(),
   combo: 0,
+  practiceScope: localStorage.getItem('laosha.practiceScope') || 'studied',
 };
 
 const SUB = {
@@ -295,6 +312,76 @@ function nextLesson() {
   return state.lessons.find((lesson) => !lesson.completed) || state.lessons[0] || null;
 }
 
+function currentLessonMeta() {
+  return nextLesson() || state.lessons[0] || null;
+}
+
+function setPracticeScope(scope) {
+  const next = PRACTICE_SCOPES.some((item) => item.id === scope) ? scope : 'studied';
+  state.practiceScope = next;
+  localStorage.setItem('laosha.practiceScope', next);
+}
+
+function scopedCards() {
+  const lesson = currentLessonMeta();
+  return cardsForScope(state.cards, state.dictionary, {
+    scope: state.practiceScope,
+    lessonVocab: lesson?.vocab || [],
+  });
+}
+
+function poolOptions() {
+  return { fallback: state.practiceScope === 'free' };
+}
+
+function practiceScopeBar() {
+  return `
+    <div class="filters practice-scope" role="group" aria-label="Какие слова брать в упражнения">
+      ${PRACTICE_SCOPES.map((item) => `
+        <button class="chip ${state.practiceScope === item.id ? 'on' : ''}" type="button" data-practice-scope="${item.id}">${esc(item.label)}</button>
+      `).join('')}
+    </div>`;
+}
+
+function emptyPracticeState() {
+  return `
+    <div class="callout empty-practice">
+      <strong>Пока нечего тренировать</strong>
+      <p>${esc(emptyPracticeCopy(state.practiceScope))}</p>
+      <div class="stack" style="margin-top:12px">
+        <button class="primary" type="button" data-lesson="tones">Начать урок 1</button>
+        ${state.practiceScope === 'free' ? '' : '<button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>'}
+      </div>
+    </div>`;
+}
+
+function progressLine(ratio) {
+  const pct = Math.max(0, Math.min(100, Math.round((Number(ratio) || 0) * 100)));
+  return `<div class="progress-line ${pct === 0 ? 'is-empty' : ''}"><i style="width:${pct}%"></i></div>`;
+}
+
+function optionValue(option) {
+  return option && typeof option === 'object' ? option.id : option;
+}
+
+function optionLabel(option) {
+  return optionText(option);
+}
+
+function quizFeedback(question, picked) {
+  if (picked == null) return '';
+  const ok = isCorrectPick(question, picked);
+  const samples = question.audioSamples || [];
+  return `
+    <div class="feedback-card ${ok ? 'ok' : 'bad'}">
+      <strong>${ok ? 'Верно' : 'Почти получилось'}</strong>
+      <p>${esc(question.explanation || (ok ? 'Этот ответ подходит к вопросу.' : `Правильный ответ: ${question.correct}`))}</p>
+      ${samples.length ? `<div class="row" style="flex-wrap:wrap;margin-top:8px">${samples.map((sample) => `
+        <button class="chip" type="button" data-speak-text="${esc(sample)}">🔊 ${esc(sample)}</button>
+      `).join('')}</div>` : ''}
+    </div>`;
+}
+
 function teaSegClass(done, current) {
   if (done) return 'on';
   if (current) return 'now';
@@ -307,35 +394,64 @@ function renderToday() {
   const stats = state.stats || {};
   const lesson = nextLesson();
   const fresh = (stats.lessonsCompleted || 0) === 0;
-  const allDone = (stats.lessonsCompleted || 0) >= (stats.lessonsTotal || state.lessons.length || 8);
   const tea = stats.tea || teaSteps(stats.daily);
   const errors = state.errors.length;
   const challenge = stats.challenge;
+  const plan = dailyPlan(stats.daily, challenge);
+  const knowledge = stats.knowledge || knowledgeProgress(state.cards);
+  const action = todayPrimaryAction({
+    lessons: state.lessons,
+    cards: state.cards,
+    daily: stats.daily || {},
+  });
   const cardsDone = tea.cards >= tea.cardsGoal;
   const writesDone = tea.writes >= tea.writesGoal;
   const miniDone = tea.mini >= tea.miniGoal;
-  const cta = !lesson ? '' : fresh
-    ? `<button class="primary hero-cta" type="button" data-lesson="${esc(lesson.id)}">Начать Урок 1</button>`
-    : allDone
-      ? `<button class="primary hero-cta" type="button" data-lesson="${esc(lesson.id)}">Повторить Урок ${lesson.number}</button>`
-      : `<button class="primary hero-cta" type="button" data-lesson="${esc(lesson.id)}">Продолжить Урок ${lesson.number}</button>`;
+  const courseDone = stats.lessonsCompleted || 0;
+  const courseTotal = stats.lessonsTotal || state.lessons.length || 8;
+  const cta = action.kind === 'consolidate'
+    ? `<button class="primary hero-cta" type="button" data-action="start-review">Закрепить ${action.wordCount} ${plural(action.wordCount, 'слово', 'слова', 'слов')} из урока 1</button>
+       <button class="ghost hero-cta" type="button" data-lesson="${esc(action.lesson.id)}">${esc(action.secondaryLabel)}</button>`
+    : action.lesson
+      ? `<button class="primary hero-cta" type="button" data-lesson="${esc(action.lesson.id)}">${esc(action.primaryLabel)}</button>`
+      : '';
   return `
     <section class="hero-card">
       <img class="hero-avatar" src="/images/laosha-avatar.jpg" alt="Лаоша">
       <div class="hero-copy">
         <p class="eyebrow">${esc(greeting())}</p>
         <h2>Завари чай</h2>
-        <p class="lede">${fresh ? 'Сначала тоны и пиньинь. Слова попадут в колоду после зачёта.' : 'Три спокойных шага: карточки, прописи и один мини-раунд.'}</p>
-        <div class="tea-bar" role="img" aria-label="Ритуал дня: ${tea.filled || 0} из 3">
+        <p class="lede">${fresh ? 'Сначала тоны и пиньинь. Слова попадут в колоду после зачёта.' : 'Три спокойных шага дня: карточки, прописи и мини-практика.'}</p>
+        <div class="tea-bar" role="img" aria-label="План дня: ${tea.filled || 0} из 3">
           <i class="tea-seg ${teaSegClass(cardsDone, !cardsDone)}"></i>
           <i class="tea-seg ${teaSegClass(writesDone, cardsDone && !writesDone)}"></i>
           <i class="tea-seg ${teaSegClass(miniDone, cardsDone && writesDone && !miniDone)}"></i>
         </div>
-        <ul class="tea-steps">
-          <li class="${cardsDone ? 'done' : ''}">Карточки ${tea.cards}/${tea.cardsGoal}</li>
-          <li class="${writesDone ? 'done' : ''}">Прописи ${tea.writes}/${tea.writesGoal}</li>
-          <li class="${miniDone ? 'done' : ''}">Мини-раунд ${tea.mini}/${tea.miniGoal}</li>
-        </ul>
+        <div class="tea-steps">
+          ${plan.rows.filter((row) => row.id !== 'challenge').map((row) => `
+            <button class="plan-row ${row.done ? 'done' : ''}" type="button" data-action="${esc(row.action)}">
+              <strong>${esc(row.title)}</strong>
+              <span>${esc(row.detail)}</span>
+            </button>`).join('')}
+        </div>
+      </div>
+    </section>
+    <section class="progress-stack">
+      <div class="progress-card">
+        <p class="eyebrow">прогресс курса</p>
+        <strong>${courseDone} из ${courseTotal} уроков</strong>
+        ${progressLine(courseTotal ? courseDone / courseTotal : 0)}
+      </div>
+      <div class="progress-card">
+        <p class="eyebrow">прогресс знаний</p>
+        <strong>${knowledge.total} ${plural(knowledge.total, 'слово', 'слова', 'слов')} в колоде</strong>
+        <p class="meta">Новые: ${knowledge.new} · учатся: ${knowledge.learning} · закрепились: ${knowledge.mastered} · пора повторить: ${knowledge.due}</p>
+        ${progressLine(knowledge.total ? knowledge.mastered / knowledge.total : 0)}
+      </div>
+      <div class="progress-card">
+        <p class="eyebrow">прогресс дня</p>
+        <strong>${tea.filled || 0} из 3 шагов</strong>
+        ${progressLine((tea.filled || 0) / 3)}
       </div>
     </section>
     ${stats.welcomeBack ? `
@@ -347,14 +463,16 @@ function renderToday() {
     ${cta}
     <div class="plan-grid">
       ${challenge ? `
-        <div class="mode challenge-card">
+        <button class="mode challenge-card" type="button" data-action="${esc(plan.rows.find((row) => row.id === 'challenge')?.action || 'start-quiz')}">
           <strong>Вызов дня</strong>
           <span>${esc(challenge.title)}</span>
           <em>${challenge.done ? 'Готово · маленький знак дня ваш' : `${challenge.current || 0} / ${challenge.goal}`}</em>
-        </div>` : ''}
+          <span>${esc(plan.rows.find((row) => row.id === 'challenge')?.hint || '')}</span>
+        </button>` : ''}
       <button class="mode" type="button" data-action="start-review" ${due ? '' : 'disabled'}>
-        <strong>Повторить по SRS (${due} ${plural(due, 'слово', 'слова', 'слов')})</strong>
-        <span>${due ? 'Интервальное повторение уже разложило колоду.' : 'Сейчас нет карточек к повторению.'}</span>
+        <strong>${due ? `Пора повторить ${due} ${plural(due, 'слово', 'слова', 'слов')}` : 'Пока нечего повторять'}</strong>
+        <span>${due ? 'Лаоша выбрал слова, которые стоит освежить в памяти.' : 'Сейчас нет карточек к повторению.'}</span>
+        ${due ? '<em class="mode-cta">Начать повторение</em>' : ''}
       </button>
       ${errors ? `
         <button class="mode" type="button" data-action="start-errors">
@@ -362,6 +480,7 @@ function renderToday() {
           <span>Слова, которые недавно не получились в квизе, прописях, фразах или играх.</span>
         </button>` : ''}
     </div>
+    ${practiceScopeBar()}
     ${frontToggle()}
     <div class="trainer-pills">
       ${due ? `<button class="chip" type="button" data-action="start-review">Карточки</button>` : ''}
@@ -426,7 +545,7 @@ function renderReview() {
   return `
     <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
     ${comboHtml()}
-    <div class="progress-line"><i style="width:${Math.round((done / Math.max(total, 1)) * 100)}%"></i></div>
+    ${progressLine(done / Math.max(total, 1))}
     <p class="meta">${done + 1} из ${total}</p>
     ${frontToggle()}
     <div class="card-stage">
@@ -461,8 +580,15 @@ function quizPrompt(question) {
 function renderQuiz() {
   const quiz = state.quiz;
   if (!quiz) return '';
+  if (quiz.empty) {
+    return `
+      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      ${practiceScopeBar()}
+      ${emptyPracticeState()}`;
+  }
   if (quiz.done) {
     const pct = Math.round((quiz.score / quiz.questions.length) * 100);
+    const missCount = quiz.misses.length;
     return `
       <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
       <div class="summary">
@@ -472,7 +598,8 @@ function renderQuiz() {
       </div>
       <div class="stack" style="margin-top:16px">
         ${quiz.misses.map((item) => `<div class="word"><span class="hanzi-sm">${esc(item.hanzi)}</span><strong>${esc(item.translation)}</strong><em>${esc(item.pinyin)}</em></div>`).join('') || '<p class="empty">Ошибок нет.</p>'}
-        <button class="primary" type="button" data-action="start-quiz">Ещё один квиз</button>
+        ${missCount ? `<button class="primary" type="button" data-action="review-quiz-misses">Разобрать ошибки (${missCount})</button>` : ''}
+        <button class="${missCount ? 'ghost' : 'primary'}" type="button" data-action="start-quiz">Ещё один квиз</button>
       </div>`;
   }
   const question = quiz.questions[quiz.index];
@@ -484,7 +611,7 @@ function renderQuiz() {
   return `
     <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
     ${comboHtml()}
-    <div class="progress-line"><i style="width:${Math.round((quiz.index / quiz.questions.length) * 100)}%"></i></div>
+    ${progressLine(quiz.index / quiz.questions.length)}
     <p class="meta">${quiz.index + 1} из ${quiz.questions.length}</p>
     <p class="eyebrow" style="text-align:center;margin-top:12px">${labels[question.type]}</p>
     ${quizPrompt(question)}
@@ -495,25 +622,36 @@ function renderQuiz() {
     </div>
     <div class="stack">
       ${question.options.map((option) => {
+        const value = optionValue(option);
+        const label = optionLabel(option);
         let cls = 'option';
         if (quiz.picked != null) {
-          if (option === question.correct) cls += ' correct';
-          else if (option === quiz.picked) cls += ' wrong';
+          if (isCorrectPick(question, value) || label === question.correct) cls += ' correct';
+          else if (value === quiz.picked || label === quiz.picked) cls += ' wrong';
         }
-        return `<button class="${cls}" type="button" data-option="${esc(option)}" ${quiz.picked != null ? 'disabled' : ''}>${esc(option)}</button>`;
+        return `<button class="${cls}" type="button" data-option="${esc(value)}" ${quiz.picked != null ? 'disabled' : ''}>${esc(label)}</button>`;
       }).join('')}
     </div>
+    ${quiz.picked != null ? quizFeedback(question, quiz.picked) : ''}
     ${quiz.picked != null ? `<button class="primary" style="margin-top:14px" type="button" data-action="quiz-next">${quiz.index + 1 === quiz.questions.length ? 'Итог' : 'Дальше'}</button>` : ''}`;
 }
 
 function renderBuilder() {
   const b = state.builder;
   if (!b) return '<p class="empty">Собираю фразы…</p>';
+  if (b.empty) {
+    return `
+      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <p class="eyebrow">сборка предложений</p>
+      ${practiceScopeBar()}
+      ${emptyPracticeState()}`;
+  }
   const lessons = state.sentences?.lessons || [];
   return `
     <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
     ${comboHtml()}
     <p class="eyebrow">сборка предложений</p>
+    ${practiceScopeBar()}
     <div class="filters" id="builder-filters">
       <button class="chip ${b.lessonId === 'open' ? 'on' : ''}" type="button" data-builder-lesson="open">Открытые</button>
       ${lessons.map((lesson) => `<button class="chip ${b.lessonId === lesson.id ? 'on' : ''}" type="button" data-builder-lesson="${esc(lesson.id)}">${lesson.number}</button>`).join('')}
@@ -596,13 +734,14 @@ function renderLessons() {
         const stateClass = lesson.completed ? 'done' : isCurrent ? 'current' : 'upcoming';
         const mark = lesson.completed ? '✓' : String(lesson.number);
         const words = lesson.vocabCount || 0;
+        const actionLabel = lessonButtonLabel(lesson, lesson);
         return `
         <li class="route-station ${stateClass} ${index % 2 ? 'alt' : ''}">
           ${isCurrent ? '<img class="station-mascot" src="/images/laosha-avatar.jpg" alt="">' : ''}
           <button class="route-node" type="button" data-lesson="${esc(lesson.id)}" aria-label="Урок ${lesson.number}: ${esc(lesson.title)}">${mark}</button>
           <button class="route-copy" type="button" data-lesson="${esc(lesson.id)}">
             <strong>${esc(lesson.title)}</strong>
-            <span>${lesson.completed ? 'пройден' : `${words} ${plural(words, 'слово', 'слова', 'слов')}`} · ${lesson.minutes} мин</span>
+            <span>${esc(actionLabel)} · ${lesson.completed ? 'пройден' : `${words} ${plural(words, 'слово', 'слова', 'слов')}`} · ${lesson.minutes} мин</span>
           </button>
         </li>`;
       }).join('')}
@@ -664,7 +803,7 @@ function renderLesson() {
       ${lesson.sentences.map((sentence) => `<div class="callout"><strong>${esc(sentence.ru)}</strong><p>${esc(sentence.tiles.map((tile) => tile.zh).join(' '))} · ${esc(sentence.tiles.map((tile) => tile.py).join(' '))}</p></div>`).join('')}
     </div>
     <div class="stack" style="margin-top:16px">
-      <button class="primary" type="button" data-action="start-lesson-quiz">${lesson.completed ? 'Пройти зачёт ещё раз' : 'Зачёт: мини-квиз урока'}</button>
+      <button class="primary" type="button" data-action="start-lesson-quiz">${lesson.completed ? 'Пройти зачёт ещё раз' : (lesson.theoryDone ? 'Пройти зачёт' : 'Зачёт: мини-квиз урока')}</button>
       <button class="ghost" type="button" data-action="import-lesson">Добавить слова урока в повторение</button>
       <button class="ghost" type="button" data-action="builder-lesson">Собрать фразы этого урока</button>
     </div>
@@ -708,7 +847,9 @@ function renderProfile() {
       <div>
         <p class="eyebrow">профиль</p>
         <h2>${esc(user.displayName || 'Лаоша')}</h2>
-        <p class="lede">Колода, заметки и повторения хранятся на сервере и открываются с другого устройства.</p>
+        <p class="lede">${user.isGuest && !user.email && !user.telegramId
+          ? 'Гостевой прогресс хранится только на этом устройстве и в этом браузере. Войдите или создайте аккаунт, чтобы синхронизировать колоду.'
+          : 'Вы вошли. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
       </div>
     </section>
     <div class="settings-card">
@@ -762,10 +903,9 @@ function renderProfile() {
     <div class="callout">
       <strong>Telegram</strong>
       <p>${inTelegram ? `Вы в Telegram${user.telegramUsername ? ` как @${esc(user.telegramUsername)}` : ''}. Прогресс привязан к этому аккаунту.` : 'Откройте Лаошу из Telegram — вход произойдёт сам, без пароля.'}</p>
-      <p class="meta">${state.verification === 'on' ? 'Подпись Telegram проверяется на сервере.' : 'Проверка подписи включится, когда на сервере будет задан TELEGRAM_BOT_TOKEN.'}</p>
     </div>
     <h3>${user.email ? 'Почта подключена' : 'Вход по почте'}</h3>
-    <p class="lede">${user.email ? `Сейчас вы вошли как ${esc(user.email)}. Откройте ту же ссылку в другом браузере и войдите снова.` : 'Создайте вход по почте, чтобы та же колода открылась в Safari и на компьютере. Гостевой прогресс этого устройства перенесётся.'}</p>
+    <p class="lede">${user.email ? `Сейчас вы вошли как ${esc(user.email)}. Откройте ту же ссылку в другом браузере и войдите снова.` : 'Сейчас вы в гостевом режиме: прогресс сохраняется только здесь. Создайте вход по почте, чтобы та же колода открылась в Safari и на компьютере.'}</p>
     <form id="auth-form" class="stack">
       <div class="field"><label for="email">Почта</label><input id="email" name="email" type="email" autocomplete="username" value="${esc(user.email || '')}" ${user.email ? 'readonly' : ''}></div>
       <div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="не короче 6 символов"></div>
@@ -793,16 +933,23 @@ function renderLessonQuiz() {
   const lesson = state.lesson;
   if (!quiz || !lesson) return '<p class="empty">Готовлю зачёт…</p>';
   if (quiz.done) {
+    const missCount = quiz.missIds?.length || 0;
+    const next = quiz.nextLesson;
+    const nextLabel = next ? lessonButtonLabel(next, next) : '';
     return `
       <button class="back-link" type="button" data-action="back-lesson">← К уроку</button>
       <div class="summary">
-        <p class="eyebrow">зачёт урока</p>
+        <p class="eyebrow">${quiz.review ? 'разбор ошибок' : 'зачёт урока'}</p>
         <h2>${quiz.score} из ${quiz.questions.length}</h2>
-        <p class="lede">${quiz.passed ? 'Урок засчитан. Слова уже можно повторять в колоде.' : 'Пока меньше 75%. Можно спокойно перечитать урок и пройти зачёт ещё раз.'}</p>
+        <p class="lede">${quiz.review
+          ? 'Это повтор только пропущенных вопросов. Чтобы закрыть урок, пройдите полный зачёт.'
+          : (quiz.passed ? 'Урок засчитан. Слова уже можно повторять в колоде.' : 'Пока меньше 75%. Можно спокойно перечитать урок и пройти зачёт ещё раз.')}</p>
       </div>
       <div class="stack" style="margin-top:16px">
-        ${quiz.passed && quiz.nextLesson ? `<button class="primary" type="button" data-lesson="${esc(quiz.nextLesson.id)}">Дальше: урок ${quiz.nextLesson.number}</button>` : ''}
-        <button class="${quiz.passed ? 'ghost' : 'primary'}" type="button" data-action="start-lesson-quiz">Ещё раз</button>
+        ${missCount ? `<button class="primary" type="button" data-action="review-lesson-misses">Разобрать ошибки (${missCount})</button>` : ''}
+        ${quiz.passed && !quiz.review && lesson.number === 1 ? `<button class="${missCount ? 'ghost' : 'primary'}" type="button" data-action="start-review">Закрепить ${lesson.vocab?.length || 9} слов из урока 1</button>` : ''}
+        ${quiz.passed && next && !quiz.review ? `<button class="ghost" type="button" data-lesson="${esc(next.id)}">${esc(nextLabel)}</button>` : ''}
+        <button class="${quiz.passed || missCount ? 'ghost' : 'primary'}" type="button" data-action="start-lesson-quiz">Ещё раз</button>
         <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
       </div>`;
   }
@@ -810,19 +957,22 @@ function renderLessonQuiz() {
   return `
     <button class="back-link" type="button" data-action="back-lesson">← К уроку</button>
     ${comboHtml()}
-    <div class="progress-line"><i style="width:${Math.round((quiz.index / quiz.questions.length) * 100)}%"></i></div>
-    <p class="eyebrow">зачёт · ${quiz.index + 1} из ${quiz.questions.length}</p>
+    ${progressLine(quiz.index / quiz.questions.length)}
+    <p class="eyebrow">${quiz.review ? 'ошибки' : 'зачёт'} · ${quiz.index + 1} из ${quiz.questions.length}</p>
     <h2>${esc(question.q)}</h2>
     <div class="stack" style="margin-top:14px">
       ${question.options.map((option) => {
+        const value = optionValue(option);
+        const label = optionLabel(option);
         let cls = 'option';
         if (quiz.picked != null) {
-          if (option === question.correct) cls += ' correct';
-          else if (option === quiz.picked) cls += ' wrong';
+          if (isCorrectPick(question, value) || label === question.correct) cls += ' correct';
+          else if (value === quiz.picked || label === quiz.picked) cls += ' wrong';
         }
-        return `<button class="${cls}" type="button" data-lesson-option="${esc(option)}" ${quiz.picked != null ? 'disabled' : ''}>${esc(option)}</button>`;
+        return `<button class="${cls}" type="button" data-lesson-option="${esc(value)}" ${quiz.picked != null ? 'disabled' : ''}>${esc(label)}</button>`;
       }).join('')}
     </div>
+    ${quiz.picked != null ? quizFeedback(question, quiz.picked) : ''}
     ${quiz.picked != null ? `<button class="primary" style="margin-top:14px" type="button" data-action="lesson-quiz-next">${quiz.index + 1 === quiz.questions.length ? 'Итог' : 'Дальше'}</button>` : ''}`;
 }
 
@@ -885,7 +1035,7 @@ function render() {
     quiz: renderQuiz,
     builder: renderBuilder,
     write: () => renderHandwriting(state.write, { esc, pyHtml }),
-    games: renderGamesLobby,
+    games: () => `${practiceScopeBar()}${renderGamesLobby()}`,
     catcher: () => renderCatcher(state.game, { esc, pyHtml }),
     lanterns: () => renderLanterns(state.lanterns, { esc, pyHtml }),
     mahjong: () => renderMahjong(state.mahjong, { esc, pyHtml }),
@@ -1045,13 +1195,13 @@ function bindMahjong() {
   });
 }
 
-function startWrite() {
-  const items = practiceItems(state.cards, state.dictionary).slice(0, 16);
+function startWrite(level) {
+  const items = practiceItems(scopedCards(), state.dictionary, poolOptions()).slice(0, 16);
   state.write = {
     items,
     index: 0,
     charIndex: 0,
-    level: state.write?.level || 'easy',
+    level: level || state.write?.level || 'easy',
     done: false,
     missing: '',
   };
@@ -1066,21 +1216,21 @@ function withMute(session) {
 }
 
 function openCatcher() {
-  state.game = withMute(createCatcherSession(state.cards, state.dictionary, state.game?.promptMode || 'ru'));
+  state.game = withMute(createCatcherSession(scopedCards(), state.dictionary, state.game?.promptMode || 'ru', poolOptions()));
   dismissPraise();
   state.view = 'catcher';
   render();
 }
 
 function openLanterns() {
-  state.lanterns = withMute(createLanternSession(state.cards, state.dictionary, state.lanterns?.promptMode || 'ru'));
+  state.lanterns = withMute(createLanternSession(scopedCards(), state.dictionary, state.lanterns?.promptMode || 'ru', poolOptions()));
   dismissPraise();
   state.view = 'lanterns';
   render();
 }
 
 function openMahjong() {
-  state.mahjong = withMute(createMahjongSession(state.cards, state.dictionary, state.mahjong?.matchMode || 'ru'));
+  state.mahjong = withMute(createMahjongSession(scopedCards(), state.dictionary, state.mahjong?.matchMode || 'ru', poolOptions()));
   dismissPraise();
   state.view = 'mahjong';
   render();
@@ -1337,18 +1487,11 @@ function shuffle(list) {
 }
 
 function quizPool() {
-  if (state.cards.length >= 4) {
-    return state.cards.map((card) => ({
-      hanzi: card.hanzi,
-      pinyin: card.pinyin,
-      translation: card.translation,
-    }));
-  }
-  return state.dictionary.slice(0, 40).map((word) => ({
-    hanzi: word.hanzi,
-    pinyin: word.pinyin,
-    translation: word.ru,
-  }));
+  return scopedCards().map((card) => ({
+    hanzi: card.hanzi,
+    pinyin: card.pinyin,
+    translation: card.translation || card.ru,
+  })).filter((card) => card.hanzi && card.translation);
 }
 
 function buildQuiz() {
@@ -1372,15 +1515,41 @@ function buildQuiz() {
       if (options.length === 4) break;
     }
     if (options.length < 4) continue;
-    questions.push({ type, card, correct, options: shuffle(options) });
+    const prepared = prepareQuiz([{
+      type,
+      card,
+      correct,
+      options,
+      explanation: type === 'hanzi-ru'
+        ? `${card.hanzi} читается ${card.pinyin} и значит «${card.translation}».`
+        : type === 'ru-hanzi'
+          ? `Переводу «${card.translation}» соответствует знак ${card.hanzi}.`
+          : `${card.hanzi} читается ${card.pinyin}.`,
+      audioSamples: [card.hanzi],
+    }])[0];
+    questions.push(prepared);
   }
   return questions;
 }
 
-function startQuiz() {
+function startQuiz(reviewMisses = false) {
+  if (reviewMisses && state.quiz?.misses?.length) {
+    const missedCards = state.quiz.misses;
+    const questions = prepareQuiz(state.quiz.questions.filter((question) => (
+      missedCards.some((card) => card.hanzi === question.card.hanzi && card.translation === question.card.translation)
+    )), { shuffleQuestions: true });
+    state.quiz = { questions, index: 0, picked: null, score: 0, streak: 0, misses: [], done: false, praised: false, review: true };
+    dismissPraise();
+    state.view = 'quiz';
+    render();
+    return;
+  }
   const questions = buildQuiz();
   if (questions.length < 4) {
-    toast('Для квиза нужно хотя бы несколько слов');
+    state.quiz = { empty: true, questions: [], misses: [] };
+    dismissPraise();
+    state.view = 'quiz';
+    render();
     return;
   }
   state.quiz = { questions, index: 0, picked: null, score: 0, streak: 0, misses: [], done: false, praised: false };
@@ -1392,20 +1561,31 @@ function startQuiz() {
 function availableSentences(lessonId) {
   const data = state.sentences;
   if (!data) return [];
+  let list = [];
   if (lessonId && lessonId !== 'open') {
-    return data.lessons.find((lesson) => lesson.id === lessonId)?.sentences || [];
+    list = data.lessons.find((lesson) => lesson.id === lessonId)?.sentences || [];
+  } else {
+    list = data.lessons.flatMap((lesson) => lesson.sentences);
   }
-  const openThrough = data.openThrough || 1;
-  return data.lessons
-    .filter((lesson) => lesson.number <= openThrough + 1 || data.completed.includes(lesson.id))
-    .flatMap((lesson) => lesson.sentences);
+  if (state.practiceScope === 'free') return list;
+  if (state.practiceScope === 'lesson') {
+    const lesson = currentLessonMeta();
+    const lessonCards = cardsForScope(state.cards, state.dictionary, {
+      scope: 'lesson',
+      lessonVocab: lesson?.vocab || [],
+    });
+    return filterSentencesByCards(list, lessonCards.length ? lessonCards : state.cards);
+  }
+  return filterSentencesByCards(list, scopedCards());
 }
 
 function dealSentence(lessonId, previousId) {
   const list = availableSentences(lessonId);
   const choices = list.filter((item) => item.id !== previousId);
   const sentence = (choices.length ? choices : list)[Math.floor(Math.random() * (choices.length || list.length))] || null;
-  if (!sentence) return null;
+  if (!sentence) {
+    return { empty: true, lessonId: lessonId || 'open', sentence: { ru: '', tiles: [] }, pool: [], placed: [], hint: false, result: '', ok: false };
+  }
   return {
     lessonId: lessonId || 'open',
     sentence,
@@ -1420,6 +1600,7 @@ function dealSentence(lessonId, previousId) {
 async function startBuilder(lessonId = 'open') {
   if (!state.sentences) state.sentences = await api('/api/sentences');
   state.builder = dealSentence(lessonId);
+  state.combo = 0;
   dismissPraise();
   state.view = 'builder';
   render();
@@ -1471,7 +1652,7 @@ function answerQuiz(option) {
   if (!quiz || quiz.picked != null || quiz.done) return;
   const question = quiz.questions[quiz.index];
   quiz.picked = option;
-  const correct = option === question.correct;
+  const correct = isCorrectPick(question, option);
   if (correct) {
     quiz.score += 1;
     quiz.streak += 1;
@@ -1602,13 +1783,49 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.action === 'start-lesson-quiz' && state.lesson) {
-    const questions = state.lesson.quiz || [];
-    if (questions.length < 4) {
+    const source = state.lesson.quiz || [];
+    if (source.length < 4) {
       toast('Для этого урока зачёт ещё не готов');
       return;
     }
-    state.lessonQuiz = { questions, index: 0, picked: null, score: 0, answers: [], done: false, passed: false };
+    try {
+      await api(`/api/lessons/${state.lesson.id}/progress`, { method: 'POST', body: { opened: true, theoryDone: true } });
+    } catch { /* progress mark is optional for the quiz itself */ }
+    const retake = Boolean(state.lesson.completed || state.lesson.theoryDone || state.lessonQuiz);
+    const questions = prepareQuiz(source, { shuffleQuestions: retake });
+    state.lessonQuiz = {
+      questions,
+      original: source,
+      index: 0,
+      picked: null,
+      score: 0,
+      answersById: {},
+      missIds: [],
+      done: false,
+      passed: false,
+      review: false,
+    };
     state.combo = 0;
+    state.view = 'lessonQuiz';
+    render();
+    return;
+  }
+  if (target.dataset.action === 'review-lesson-misses' && state.lessonQuiz && state.lesson) {
+    const missIds = state.lessonQuiz.missIds || [];
+    const source = (state.lesson.quiz || []).filter((question, index) => missIds.includes(question.id || `q-${index}`));
+    if (!source.length) return;
+    state.lessonQuiz = {
+      questions: prepareQuiz(source, { shuffleQuestions: true }),
+      original: source,
+      index: 0,
+      picked: null,
+      score: 0,
+      answersById: {},
+      missIds: [],
+      done: false,
+      passed: false,
+      review: true,
+    };
     state.view = 'lessonQuiz';
     render();
     return;
@@ -1618,13 +1835,14 @@ view.addEventListener('click', async (event) => {
     if (quiz.picked != null || quiz.done) return;
     const question = quiz.questions[quiz.index];
     quiz.picked = target.dataset.lessonOption;
-    quiz.answers[quiz.index] = quiz.picked;
-    const correct = quiz.picked === question.correct;
+    quiz.answersById[question.id] = quiz.picked;
+    const correct = isCorrectPick(question, quiz.picked);
     if (correct) {
       quiz.score += 1;
       bumpCombo(true);
       haptic('success');
     } else {
+      quiz.missIds = [...new Set([...(quiz.missIds || []), question.id])];
       bumpCombo(false);
       haptic('error');
     }
@@ -1635,14 +1853,24 @@ view.addEventListener('click', async (event) => {
     const quiz = state.lessonQuiz;
     if (quiz.picked == null) return;
     if (quiz.index + 1 >= quiz.questions.length) {
+      if (quiz.review) {
+        quiz.done = true;
+        quiz.passed = false;
+        quiz.missIds = missedQuestionIds(quiz.questions, quiz.answersById);
+        render();
+        return;
+      }
       try {
         const data = await api(`/api/lessons/${state.lesson.id}/quiz`, {
           method: 'POST',
-          body: { answers: quiz.answers },
+          body: { answers: answersInOriginalOrder(quiz.original || state.lesson.quiz, quiz.answersById) },
         });
         quiz.done = true;
         quiz.passed = data.passed;
         quiz.score = data.score;
+        quiz.missIds = missedQuestionIds(state.lesson.quiz, Object.fromEntries(
+          (state.lesson.quiz || []).map((question, index) => [question.id, answersInOriginalOrder(state.lesson.quiz, quiz.answersById)[index]]),
+        ));
         state.stats = data.stats;
         state.cards = data.cards;
         const listItem = state.lessons.find((item) => item.id === state.lesson.id);
@@ -1706,6 +1934,25 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'start-quiz') {
     startQuiz();
+    return;
+  }
+  if (target.dataset.action === 'review-quiz-misses') {
+    startQuiz(true);
+    return;
+  }
+  if (target.dataset.action === 'start-write-memory') {
+    startWrite('memory');
+    return;
+  }
+  if (target.dataset.practiceScope) {
+    setPracticeScope(target.dataset.practiceScope);
+    if (state.view === 'quiz') startQuiz();
+    else if (state.view === 'builder') startBuilder(state.builder?.lessonId || 'open');
+    else if (state.view === 'write') startWrite();
+    else if (state.view === 'catcher') openCatcher();
+    else if (state.view === 'lanterns') openLanterns();
+    else if (state.view === 'mahjong') openMahjong();
+    else render();
     return;
   }
   if (target.dataset.action === 'start-builder') {
@@ -1832,6 +2079,11 @@ view.addEventListener('click', async (event) => {
     try {
       const data = await api(`/api/lessons/${target.dataset.lesson}`);
       state.lesson = data.lesson;
+      const listItem = state.lessons.find((item) => item.id === data.lesson.id);
+      if (listItem) {
+        listItem.opened = true;
+        if (!listItem.completed && listItem.status === 'not_started') listItem.status = 'in_progress';
+      }
       dismissPraise();
       state.view = 'lesson';
       render();
@@ -1954,9 +2206,23 @@ view.addEventListener('click', async (event) => {
 });
 
 document.querySelector('.app-header').addEventListener('click', (event) => {
-  const button = event.target.closest('[data-action="share-app"]');
-  if (!button) return;
-  shareApp();
+  const share = event.target.closest('[data-action="share-app"]');
+  if (share) {
+    shareApp();
+    return;
+  }
+  const freeze = event.target.closest('[data-action="explain-freeze"]');
+  if (freeze) {
+    const n = state.stats?.streakFreezes || 0;
+    openSheet('Чашка-оберег', `<p class="lede">Чашка-оберег — поможет сохранить серию занятий, если ты пропустишь один день. У тебя сейчас: ${n}.</p>`);
+    return;
+  }
+  const streak = event.target.closest('[data-action="explain-streak"]');
+  if (streak) {
+    const n = state.stats?.streak || 0;
+    const freezes = state.stats?.streakFreezes || 0;
+    openSheet('Серия дней', `<p class="lede">Сейчас серия: ${n} ${plural(n, 'день', 'дня', 'дней')}. Занимайтесь хотя бы коротко каждый день, чтобы она росла. Если пропустите один день, чашка-оберег может сохранить серию. Чашек сейчас: ${freezes}.</p>`);
+  }
 });
 
 document.querySelector('.tabbar').addEventListener('click', (event) => {

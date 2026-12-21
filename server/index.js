@@ -18,6 +18,8 @@ import {
   SEALS,
   teaSteps,
 } from '../shared/progress.js';
+import { scoreAnswers } from '../shared/quiz.js';
+import { knowledgeProgress, lessonState } from '../shared/study.js';
 import { verifyInitData } from './telegram.js';
 import { openStorage } from './db.js';
 
@@ -453,6 +455,11 @@ export async function createApp({
     const now = Date.now();
     const due = cards.filter((card) => new Date(card.due_at).getTime() <= now).length;
     const learned = cards.filter((card) => Number(card.repetitions) >= 2 || Number(card.interval_days) >= 6).length;
+    const knowledge = knowledgeProgress(cards.map((card) => ({
+      repetitions: card.repetitions,
+      intervalDays: card.interval_days,
+      dueAt: card.due_at,
+    })));
     const startIso = startOfLocalDayIso(clock.localDate, clock.tzOffset);
     const reviewsTodayRow = await db.get(
       'SELECT COUNT(*) AS n FROM reviews WHERE user_id = ? AND reviewed_at >= ?',
@@ -475,6 +482,7 @@ export async function createApp({
       cards: cards.length,
       due,
       learned,
+      knowledge,
       reviewsToday: Number(reviewsTodayRow?.n) || 0,
       lessonsCompleted: completed,
       lessonsTotal: lessons.length,
@@ -557,19 +565,35 @@ export async function createApp({
     if (method === 'GET' && pathname === '/api/lessons') {
       const user = await authUser(req);
       const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
-      const done = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
+      const byId = new Map(progress.map((row) => [row.lesson_id, row]));
       return send(res, 200, {
-        lessons: lessons.map((lesson) => ({
-          id: lesson.id,
-          number: lesson.number,
-          title: lesson.title,
-          kicker: lesson.kicker,
-          minutes: lesson.minutes,
-          summary: lesson.summary,
-          vocabCount: lesson.vocab.length,
-          sentenceCount: lesson.sentences.length,
-          completed: done.has(lesson.id),
-        })),
+        lessons: lessons.map((lesson) => {
+          const row = byId.get(lesson.id) || {};
+          const completed = Boolean(row.completed);
+          return {
+            id: lesson.id,
+            number: lesson.number,
+            title: lesson.title,
+            kicker: lesson.kicker,
+            minutes: lesson.minutes,
+            summary: lesson.summary,
+            vocabCount: lesson.vocab.length,
+            vocab: lesson.vocab,
+            sentenceCount: lesson.sentences.length,
+            completed,
+            opened: Boolean(row.opened) || completed,
+            theoryDone: Boolean(row.theory_done) || completed,
+            quizScore: row.quiz_score ?? null,
+            quizTotal: row.quiz_total ?? null,
+            status: lessonState({
+              completed,
+              opened: Boolean(row.opened) || completed,
+              theoryDone: Boolean(row.theory_done) || completed,
+              quizScore: row.quiz_score,
+              quizTotal: row.quiz_total,
+            }),
+          };
+        }),
       });
     }
 
@@ -578,14 +602,36 @@ export async function createApp({
       const lesson = lessonsById.get(lessonMatch[1]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const user = await authUser(req);
+      if (user) {
+        await db.run(
+          `INSERT INTO lesson_progress (user_id, lesson_id, completed, opened, opened_at)
+           VALUES (?, ?, 0, 1, ?)
+           ON CONFLICT(user_id, lesson_id) DO UPDATE SET
+             opened = 1,
+             opened_at = COALESCE(lesson_progress.opened_at, excluded.opened_at)`,
+          [user.id, lesson.id, nowIso()],
+        );
+      }
       const row = user
         ? await db.get('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?', [user.id, lesson.id])
         : null;
+      const completed = Boolean(row?.completed);
       return send(res, 200, {
         lesson: {
           ...lesson,
           vocabWords: lesson.vocab.map((dictId) => dictionaryById.get(dictId)).filter(Boolean),
-          completed: Boolean(row?.completed),
+          completed,
+          opened: Boolean(row?.opened) || completed,
+          theoryDone: Boolean(row?.theory_done) || completed,
+          quizScore: row?.quiz_score ?? null,
+          quizTotal: row?.quiz_total ?? null,
+          status: lessonState({
+            completed,
+            opened: Boolean(row?.opened) || completed,
+            theoryDone: Boolean(row?.theory_done) || completed,
+            quizScore: row?.quiz_score,
+            quizTotal: row?.quiz_total,
+          }),
         },
       });
     }
@@ -875,6 +921,27 @@ export async function createApp({
       });
     }
 
+    const progressMatch = pathname.match(/^\/api\/lessons\/([a-z0-9-]+)\/progress$/);
+    if (progressMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const lesson = lessonsById.get(progressMatch[1]);
+      if (!lesson) return send(res, 404, { error: 'Урок не найден' });
+      const body = await readBody(req);
+      const opened = body.opened !== false;
+      const theoryDone = Boolean(body.theoryDone);
+      await db.run(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, opened, theory_done, opened_at)
+         VALUES (?, ?, 0, ?, ?, ?)
+         ON CONFLICT(user_id, lesson_id) DO UPDATE SET
+           opened = CASE WHEN excluded.opened = 1 THEN 1 ELSE lesson_progress.opened END,
+           theory_done = CASE WHEN excluded.theory_done = 1 THEN 1 ELSE lesson_progress.theory_done END,
+           opened_at = COALESCE(lesson_progress.opened_at, excluded.opened_at)`,
+        [user.id, lesson.id, opened ? 1 : 0, theoryDone ? 1 : 0, nowIso()],
+      );
+      return send(res, 200, { ok: true, stats: await statsFor(user.id, clockFrom(req, body)) });
+    }
+
     const completeMatch = pathname.match(/^\/api\/lessons\/([a-z0-9-]+)\/complete$/);
     if (completeMatch && method === 'POST') {
       const user = await requireUser(req, res);
@@ -906,32 +973,31 @@ export async function createApp({
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const body = await readBody(req);
       const questions = lesson.quiz || [];
-      const answers = Array.isArray(body.answers) ? body.answers : [];
-      let score = 0;
-      questions.forEach((question, index) => {
-        if (answers[index] === question.correct) score += 1;
-      });
+      const answers = Array.isArray(body.answers) ? body.answers : (body.answersById || []);
+      const scored = scoreAnswers(questions, answers);
+      const score = scored.score;
       const total = questions.length || Number(body.total) || 0;
       const passed = quizPassed(score, total);
       const local = clockFrom(req, body);
       await db.run(
-        `INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at, quiz_score, quiz_total)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at, quiz_score, quiz_total, opened, theory_done)
+         VALUES (?, ?, ?, ?, ?, ?, 1, 1)
          ON CONFLICT(user_id, lesson_id) DO UPDATE SET
            completed = CASE WHEN excluded.completed = 1 THEN 1 ELSE lesson_progress.completed END,
            completed_at = CASE WHEN excluded.completed = 1 THEN excluded.completed_at ELSE lesson_progress.completed_at END,
            quiz_score = excluded.quiz_score,
-           quiz_total = excluded.quiz_total`,
+           quiz_total = excluded.quiz_total,
+           opened = 1,
+           theory_done = 1`,
         [user.id, lesson.id, passed ? 1 : 0, passed ? nowIso() : null, score, total],
       );
       let imported = { added: 0, skipped: 0 };
       if (passed) {
         imported = await importLessonWords(user.id, lesson);
         await bumpActivity(user, local);
-        await addDaily(user.id, local.localDate, { lessons: 1, quizzes: 1, quizBest: score, quizPerfect: score === total ? 1 : 0 });
+        await addDaily(user.id, local.localDate, { lessons: 1 });
       } else {
         await bumpActivity(user, local);
-        await addDaily(user.id, local.localDate, { quizzes: 1, quizBest: score });
       }
       const seals = await unlockSeals(user.id, local);
       const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);

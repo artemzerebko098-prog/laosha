@@ -252,6 +252,9 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
     assert.match(html, />Игры</);
     assert.match(html, /data-action="share-app"/);
     assert.match(html, /aria-label="Поделиться приложением"/);
+    assert.match(html, /aria-label="Чашка-оберег"/);
+    assert.match(html, /aria-label="Серия дней"/);
+    assert.doesNotMatch(html, /TELEGRAM_BOT_TOKEN/);
     assert.doesNotMatch(html, /data-nav="words"/);
 
     for (const pathname of [
@@ -303,7 +306,9 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v6/);
+    assert.match(swBody, /laosha-shell-v7/);
+    assert.match(swBody, /\/shared\/quiz\.js/);
+    assert.match(swBody, /\/shared\/study\.js/);
     assert.match(swBody, /\/js\/share\.js/);
     assert.match(swBody, /\/shared\/sentences\.js/);
 

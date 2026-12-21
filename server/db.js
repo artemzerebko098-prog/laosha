@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS lesson_progress (
   completed_at TEXT,
   quiz_score INTEGER,
   quiz_total INTEGER,
+  opened INTEGER NOT NULL DEFAULT 0,
+  theory_done INTEGER NOT NULL DEFAULT 0,
+  opened_at TEXT,
   PRIMARY KEY (user_id, lesson_id),
   FOREIGN KEY (user_id) REFERENCES users(id)
 );
@@ -106,6 +109,19 @@ const SQLITE_MIGRATIONS = [
   ['users', 'memory_writes', 'INTEGER NOT NULL DEFAULT 0'],
   ['lesson_progress', 'quiz_score', 'INTEGER'],
   ['lesson_progress', 'quiz_total', 'INTEGER'],
+  ['lesson_progress', 'opened', 'INTEGER NOT NULL DEFAULT 0'],
+  ['lesson_progress', 'theory_done', 'INTEGER NOT NULL DEFAULT 0'],
+  ['lesson_progress', 'opened_at', 'TEXT'],
+];
+
+const POSTGRES_MIGRATIONS = [
+  'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS opened INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS theory_done INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS opened_at TEXT',
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_freezes INTEGER NOT NULL DEFAULT 1',
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_writes INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_score INTEGER',
+  'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_total INTEGER',
 ];
 
 export function toPostgresSql(sql) {
@@ -169,6 +185,9 @@ async function openPostgres(databaseUrl) {
     max: 5,
   });
   await pool.query(SCHEMA_SQL);
+  for (const sql of POSTGRES_MIGRATIONS) {
+    await pool.query(sql);
+  }
   return {
     kind: 'postgres',
     async exec(sql) {

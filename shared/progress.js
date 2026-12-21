@@ -40,7 +40,9 @@ export function emptyDaily() {
 }
 
 export function teaSteps(daily = emptyDaily()) {
-  const mini = (daily.quizzes || 0) + (daily.lessons || 0) + (daily.games || 0) + (daily.sentences || 0);
+  // Мини-раунд — отдельная практика дня: быстрый квиз, сборка фраз или игра.
+  // Зачёт урока сюда не входит: он двигает прогресс курса, а не этот счётчик.
+  const mini = (daily.quizzes || 0) + (daily.games || 0) + (daily.sentences || 0);
   return {
     cards: Math.min(TEA_GOALS.cards, daily.cards || 0),
     writes: Math.min(TEA_GOALS.writes, daily.writes || 0),
@@ -54,6 +56,64 @@ export function teaSteps(daily = emptyDaily()) {
       mini >= TEA_GOALS.mini,
     ].filter(Boolean).length,
   };
+}
+
+export function dailyPlan(daily = emptyDaily(), challenge = null) {
+  const tea = teaSteps(daily);
+  const rows = [
+    {
+      id: 'cards',
+      action: 'start-review',
+      title: 'Карточки',
+      detail: `${tea.cards}/${tea.cardsGoal}`,
+      done: tea.cards >= tea.cardsGoal,
+      hint: 'Повторите слова из колоды.',
+    },
+    {
+      id: 'writes',
+      action: 'start-write',
+      title: 'Прописи',
+      detail: `${tea.writes}/${tea.writesGoal}`,
+      done: tea.writes >= tea.writesGoal,
+      hint: 'Напишите знаки пальцем.',
+    },
+    {
+      id: 'mini',
+      action: 'start-quiz',
+      title: 'Мини-практика',
+      detail: `${tea.mini}/${tea.miniGoal}`,
+      done: tea.mini >= tea.miniGoal,
+      hint: 'Быстрый квиз, сборка фраз или игра. Зачёт урока этот пункт не закрывает.',
+    },
+  ];
+  if (challenge) {
+    rows.push({
+      id: 'challenge',
+      action: challengeAction(challenge.kind),
+      title: 'Вызов дня',
+      detail: challenge.done ? 'Готово' : `${challenge.current || 0}/${challenge.goal}`,
+      done: Boolean(challenge.done),
+      hint: challengeHint(challenge),
+    });
+  }
+  return { tea, rows };
+}
+
+export function challengeAction(kind) {
+  if (kind === 'sentenceClean') return 'start-builder';
+  if (kind === 'memoryWrites') return 'start-write-memory';
+  if (kind === 'quizPerfect') return 'start-quiz';
+  if (kind === 'gameScore') return 'go-games';
+  return 'start-quiz';
+}
+
+export function challengeHint(challenge) {
+  if (!challenge) return '';
+  if (challenge.kind === 'sentenceClean') return 'Счётчик растёт, когда фраза собрана без ошибки.';
+  if (challenge.kind === 'memoryWrites') return 'Счётчик растёт после прописи по памяти.';
+  if (challenge.kind === 'quizPerfect') return 'Нужен быстрый квиз без ошибок. Зачёт урока этот вызов не закрывает.';
+  if (challenge.kind === 'gameScore') return 'Счётчик — лучший результат в любой мини-игре за сегодня.';
+  return challenge.title || '';
 }
 
 export function challengeForDate(localDate) {

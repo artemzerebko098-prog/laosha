@@ -3,12 +3,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 import { dictionary, dictionaryById, STARTER_IDS } from '../data/dictionary.js';
 import { lessons, lessonsById } from '../data/lessons.js';
 import { suggestWords, numberedToMarked } from '../shared/pinyin.js';
 import { schedule, RATINGS } from '../shared/srs.js';
+import { readClientClock, startOfLocalDayIso } from '../shared/clock.js';
+import { applyActivity, displayStreak, STARTING_FREEZES } from '../shared/streak.js';
+import {
+  challengeForDate,
+  challengeProgress,
+  emptyDaily,
+  evaluateSeals,
+  quizPassed,
+  SEALS,
+  teaSteps,
+} from '../shared/progress.js';
 import { verifyInitData } from './telegram.js';
+import { openStorage } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -81,69 +92,6 @@ function checkPassword(password, stored) {
   return prev.length === next.length && crypto.timingSafeEqual(prev, next);
 }
 
-function openDb(filePath) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const db = new DatabaseSync(filePath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      email TEXT UNIQUE,
-      password_hash TEXT,
-      telegram_id TEXT UNIQUE,
-      telegram_username TEXT,
-      display_name TEXT,
-      is_guest INTEGER NOT NULL DEFAULT 1,
-      prefs TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      last_review_on TEXT,
-      streak INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY (user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS cards (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      dict_id TEXT,
-      hanzi TEXT NOT NULL,
-      pinyin TEXT NOT NULL,
-      translation TEXT NOT NULL,
-      examples TEXT NOT NULL DEFAULT '[]',
-      notes TEXT NOT NULL DEFAULT '',
-      ease REAL NOT NULL DEFAULT 2.5,
-      interval_days REAL NOT NULL DEFAULT 0,
-      repetitions INTEGER NOT NULL DEFAULT 0,
-      due_at TEXT NOT NULL,
-      lapses INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE(user_id, hanzi),
-      FOREIGN KEY (user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS lesson_progress (
-      user_id TEXT NOT NULL,
-      lesson_id TEXT NOT NULL,
-      completed INTEGER NOT NULL DEFAULT 0,
-      completed_at TEXT,
-      PRIMARY KEY (user_id, lesson_id),
-      FOREIGN KEY (user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS reviews (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      card_id TEXT NOT NULL,
-      rating TEXT NOT NULL,
-      reviewed_at TEXT NOT NULL
-    );
-  `);
-  return db;
-}
-
 function publicUser(row) {
   let prefs = {};
   try { prefs = JSON.parse(row.prefs || '{}'); } catch { prefs = {}; }
@@ -156,6 +104,7 @@ function publicUser(row) {
     isGuest: Boolean(row.is_guest),
     prefs: { front: 'both', ...prefs },
     streak: row.streak || 0,
+    streakFreezes: row.streak_freezes ?? STARTING_FREEZES,
     createdAt: row.created_at,
   };
 }
@@ -171,13 +120,33 @@ function publicCard(row) {
     translation: row.translation,
     examples,
     notes: row.notes || '',
-    ease: row.ease,
-    intervalDays: row.interval_days,
-    repetitions: row.repetitions,
+    ease: Number(row.ease),
+    intervalDays: Number(row.interval_days),
+    repetitions: Number(row.repetitions),
     dueAt: row.due_at,
-    lapses: row.lapses,
+    lapses: Number(row.lapses),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function publicDaily(row) {
+  const daily = emptyDaily();
+  if (!row) return daily;
+  return {
+    cards: Number(row.cards) || 0,
+    writes: Number(row.writes) || 0,
+    memoryWrites: Number(row.memory_writes) || 0,
+    quizzes: Number(row.quizzes) || 0,
+    quizBest: Number(row.quiz_best) || 0,
+    quizPerfect: Number(row.quiz_perfect) || 0,
+    sentences: Number(row.sentences) || 0,
+    sentenceClean: Number(row.sentence_clean) || 0,
+    lessons: Number(row.lessons) || 0,
+    games: Number(row.games) || 0,
+    gameScore: Number(row.game_score) || 0,
+    challengeDone: Number(row.challenge_done) || 0,
+    teaPraised: Number(row.tea_praised) || 0,
   };
 }
 
@@ -222,71 +191,76 @@ function bearer(req) {
   return '';
 }
 
-export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRAM_BOT_TOKEN || '' } = {}) {
-  const db = openDb(dataPath);
+function clockFrom(req, body = {}) {
+  return readClientClock({
+    localDate: body.localDate || req.headers['x-local-date'],
+    tzOffset: body.tzOffset ?? req.headers['x-timezone-offset'],
+  });
+}
 
-  const q = {
-    userById: db.prepare('SELECT * FROM users WHERE id = ?'),
-    userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
-    userByTelegram: db.prepare('SELECT * FROM users WHERE telegram_id = ?'),
-    session: db.prepare('SELECT * FROM sessions WHERE token = ?'),
-    insertSession: db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)'),
-    deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
-    insertUser: db.prepare(`INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`),
-    cards: db.prepare('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC'),
-    card: db.prepare('SELECT * FROM cards WHERE id = ? AND user_id = ?'),
-    cardByHanzi: db.prepare('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?'),
-    insertCard: db.prepare(`INSERT INTO cards
-      (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?)`),
-    updateCard: db.prepare(`UPDATE cards SET hanzi = ?, pinyin = ?, translation = ?, examples = ?, notes = ?, updated_at = ? WHERE id = ? AND user_id = ?`),
-    deleteCard: db.prepare('DELETE FROM cards WHERE id = ? AND user_id = ?'),
-    reviewCard: db.prepare(`UPDATE cards SET ease = ?, interval_days = ?, repetitions = ?, due_at = ?, lapses = ?, updated_at = ? WHERE id = ? AND user_id = ?`),
-    insertReview: db.prepare('INSERT INTO reviews (id, user_id, card_id, rating, reviewed_at) VALUES (?, ?, ?, ?, ?)'),
-    reviewsToday: db.prepare(`SELECT COUNT(*) AS n FROM reviews WHERE user_id = ? AND reviewed_at >= ?`),
-    progress: db.prepare('SELECT * FROM lesson_progress WHERE user_id = ?'),
-    upsertProgress: db.prepare(`INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(user_id, lesson_id) DO UPDATE SET completed = excluded.completed, completed_at = excluded.completed_at`),
-  };
+export async function createApp({
+  dataPath,
+  botToken = process.env.TELEGRAM_BOT_TOKEN || '',
+  databaseUrl,
+} = {}) {
+  const resolvedPath = dataPath || DATA_PATH;
+  const resolvedUrl = databaseUrl !== undefined
+    ? databaseUrl
+    : (dataPath ? '' : (process.env.DATABASE_URL || ''));
+  const db = await openStorage({ dataPath: resolvedPath, databaseUrl: resolvedUrl });
 
-  function createSession(userId) {
+  async function createSession(userId) {
     const value = token();
-    q.insertSession.run(value, userId, nowIso());
+    await db.run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', [value, userId, nowIso()]);
     return value;
   }
 
-  function seedStarter(userId) {
+  async function insertWordCard(userId, word, stamp = nowIso()) {
+    if (!word) return false;
+    const existing = await db.get('SELECT id FROM cards WHERE user_id = ? AND hanzi = ?', [userId, word.hanzi]);
+    if (existing) return false;
+    await db.run(
+      `INSERT INTO cards
+        (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?)`,
+      [
+        id(), userId, word.id || word.dictId || null, word.hanzi, word.pinyin, word.ru || word.translation,
+        JSON.stringify(word.examples || []), '', stamp, stamp, stamp,
+      ],
+    );
+    return true;
+  }
+
+  async function seedStarter(userId) {
     const stamp = nowIso();
+    let added = 0;
     for (const dictId of STARTER_IDS) {
       const word = dictionaryById.get(dictId);
-      if (!word) continue;
-      if (q.cardByHanzi.get(userId, word.hanzi)) continue;
-      q.insertCard.run(
-        id(), userId, word.id, word.hanzi, word.pinyin, word.ru,
-        JSON.stringify(word.examples), '', stamp, stamp, stamp,
-      );
+      if (await insertWordCard(userId, word, stamp)) added += 1;
     }
+    return added;
   }
 
-  function createGuest() {
+  async function createGuest() {
     const userId = id();
-    q.insertUser.run(userId, null, null, null, null, 'Гость', 1, JSON.stringify({ front: 'both' }), nowIso());
-    seedStarter(userId);
-    return { user: q.userById.get(userId), token: createSession(userId) };
+    await db.run(
+      `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+      [userId, null, null, null, null, 'Гость', 1, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
+    );
+    return { user: await db.get('SELECT * FROM users WHERE id = ?', [userId]), token: await createSession(userId) };
   }
 
-  function authUser(req) {
+  async function authUser(req) {
     const value = bearer(req);
     if (!value) return null;
-    const session = q.session.get(value);
+    const session = await db.get('SELECT * FROM sessions WHERE token = ?', [value]);
     if (!session) return null;
-    return q.userById.get(session.user_id) || null;
+    return db.get('SELECT * FROM users WHERE id = ?', [session.user_id]);
   }
 
-  function requireUser(req, res) {
-    const user = authUser(req);
+  async function requireUser(req, res) {
+    const user = await authUser(req);
     if (!user) {
       send(res, 401, { error: 'Нужно войти заново' });
       return null;
@@ -294,58 +268,228 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
     return user;
   }
 
-  function mergeInto(fromId, toId) {
+  async function mergeInto(fromId, toId) {
     if (!fromId || !toId || fromId === toId) return;
-    const cards = q.cards.all(fromId);
+    const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [fromId]);
     const stamp = nowIso();
     for (const card of cards) {
-      if (q.cardByHanzi.get(toId, card.hanzi)) continue;
-      q.insertCard.run(
-        id(), toId, card.dict_id, card.hanzi, card.pinyin, card.translation,
-        card.examples, card.notes, card.due_at, stamp, stamp,
+      const exists = await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [toId, card.hanzi]);
+      if (exists) continue;
+      await db.run(
+        `INSERT INTO cards
+          (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id(), toId, card.dict_id, card.hanzi, card.pinyin, card.translation,
+          card.examples, card.notes, card.ease, card.interval_days, card.repetitions,
+          card.due_at, card.lapses, stamp, stamp,
+        ],
       );
-      const inserted = q.cardByHanzi.get(toId, card.hanzi);
-      if (inserted && (card.repetitions || card.notes)) {
-        db.prepare(`UPDATE cards SET ease = ?, interval_days = ?, repetitions = ?, due_at = ?, lapses = ?, notes = ?, updated_at = ?
-          WHERE id = ?`).run(
-          card.ease, card.interval_days, card.repetitions, card.due_at, card.lapses, card.notes, stamp, inserted.id,
-        );
-      }
     }
-    for (const row of q.progress.all(fromId)) {
+    for (const row of await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [fromId])) {
       if (!row.completed) continue;
-      const existing = db.prepare('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(toId, row.lesson_id);
+      const existing = await db.get('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?', [toId, row.lesson_id]);
       if (existing?.completed) continue;
-      q.upsertProgress.run(toId, row.lesson_id, 1, row.completed_at || stamp);
+      await db.run(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at, quiz_score, quiz_total)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, lesson_id) DO UPDATE SET completed = excluded.completed, completed_at = excluded.completed_at,
+           quiz_score = excluded.quiz_score, quiz_total = excluded.quiz_total`,
+        [toId, row.lesson_id, 1, row.completed_at || stamp, row.quiz_score, row.quiz_total],
+      );
+    }
+    for (const row of await db.all('SELECT * FROM errors WHERE user_id = ?', [fromId])) {
+      const existing = await db.get('SELECT * FROM errors WHERE user_id = ? AND hanzi = ?', [toId, row.hanzi]);
+      if (existing) continue;
+      await db.run(
+        `INSERT INTO errors (id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id(), toId, row.hanzi, row.pinyin, row.translation, row.dict_id, row.source, row.missed_at, row.resolved],
+      );
+    }
+    for (const row of await db.all('SELECT * FROM seals WHERE user_id = ?', [fromId])) {
+      await db.run(
+        `INSERT INTO seals (user_id, seal_id, unlocked_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id, seal_id) DO NOTHING`,
+        [toId, row.seal_id, row.unlocked_at],
+      );
     }
   }
 
-  function bumpStreak(user) {
-    const today = new Date().toISOString().slice(0, 10);
-    if (user.last_review_on === today) return;
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    const streak = user.last_review_on === yesterday ? (user.streak || 0) + 1 : 1;
-    db.prepare('UPDATE users SET last_review_on = ?, streak = ? WHERE id = ?').run(today, streak, user.id);
+  async function ensureDaily(userId, day) {
+    const row = await db.get('SELECT * FROM daily_progress WHERE user_id = ? AND day = ?', [userId, day]);
+    if (row) return row;
+    await db.run(
+      `INSERT INTO daily_progress (user_id, day) VALUES (?, ?)
+       ON CONFLICT(user_id, day) DO NOTHING`,
+      [userId, day],
+    );
+    return db.get('SELECT * FROM daily_progress WHERE user_id = ? AND day = ?', [userId, day]);
   }
 
-  function statsFor(userId) {
-    const cards = q.cards.all(userId);
+  async function bumpActivity(user, clock) {
+    const fresh = await db.get('SELECT * FROM users WHERE id = ?', [user.id]);
+    const next = applyActivity({
+      lastOn: fresh.last_review_on,
+      streak: fresh.streak || 0,
+      freezes: fresh.streak_freezes ?? STARTING_FREEZES,
+      today: clock.localDate,
+    });
+    await db.run(
+      'UPDATE users SET last_review_on = ?, streak = ?, streak_freezes = ? WHERE id = ?',
+      [next.lastOn, next.streak, next.freezes, user.id],
+    );
+    return next;
+  }
+
+  async function addDaily(userId, day, patch) {
+    await ensureDaily(userId, day);
+    const fields = {
+      cards: 'cards',
+      writes: 'writes',
+      memoryWrites: 'memory_writes',
+      quizzes: 'quizzes',
+      quizPerfect: 'quiz_perfect',
+      sentences: 'sentences',
+      sentenceClean: 'sentence_clean',
+      lessons: 'lessons',
+      games: 'games',
+    };
+    for (const [key, column] of Object.entries(fields)) {
+      if (!patch[key]) continue;
+      await db.run(
+        `UPDATE daily_progress SET ${column} = ${column} + ? WHERE user_id = ? AND day = ?`,
+        [Number(patch[key]) || 0, userId, day],
+      );
+    }
+    if (patch.quizBest != null) {
+      await db.run(
+        'UPDATE daily_progress SET quiz_best = CASE WHEN quiz_best > ? THEN quiz_best ELSE ? END WHERE user_id = ? AND day = ?',
+        [patch.quizBest, patch.quizBest, userId, day],
+      );
+    }
+    if (patch.gameScore != null) {
+      await db.run(
+        'UPDATE daily_progress SET game_score = CASE WHEN game_score > ? THEN game_score ELSE ? END WHERE user_id = ? AND day = ?',
+        [patch.gameScore, patch.gameScore, userId, day],
+      );
+    }
+    if (patch.challengeDone) {
+      await db.run('UPDATE daily_progress SET challenge_done = 1 WHERE user_id = ? AND day = ?', [userId, day]);
+    }
+    if (patch.teaPraised) {
+      await db.run('UPDATE daily_progress SET tea_praised = 1 WHERE user_id = ? AND day = ?', [userId, day]);
+    }
+    return publicDaily(await db.get('SELECT * FROM daily_progress WHERE user_id = ? AND day = ?', [userId, day]));
+  }
+
+  async function unlockSeals(userId, clock) {
+    const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
+    const cards = await db.all('SELECT * FROM cards WHERE user_id = ?', [userId]);
+    const progress = await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]);
+    const completed = progress.filter((row) => row.completed);
+    const lesson1 = progress.find((row) => row.lesson_id === 'tones');
+    const dailyRows = await db.all('SELECT * FROM daily_progress WHERE user_id = ?', [userId]);
+    const perfectQuiz = dailyRows.some((row) => Number(row.quiz_perfect) > 0);
+    const shown = displayStreak({
+      lastOn: user.last_review_on,
+      streak: user.streak,
+      freezes: user.streak_freezes,
+      today: clock.localDate,
+    });
+    const ids = evaluateSeals({
+      lessonsCompleted: completed.length,
+      lesson1Passed: Boolean(lesson1?.completed),
+      cards,
+      memoryWrites: Number(user.memory_writes) || 0,
+      streak: shown.active ? shown.streak : (user.streak || 0),
+      perfectQuiz,
+    });
+    const stamp = nowIso();
+    const fresh = [];
+    for (const sealId of ids) {
+      const existing = await db.get('SELECT * FROM seals WHERE user_id = ? AND seal_id = ?', [userId, sealId]);
+      if (existing) continue;
+      await db.run('INSERT INTO seals (user_id, seal_id, unlocked_at) VALUES (?, ?, ?)', [userId, sealId, stamp]);
+      fresh.push(sealId);
+    }
+    return fresh;
+  }
+
+  async function recordError(user, payload, clock) {
+    const hanzi = String(payload.hanzi || '').trim();
+    if (!hanzi) return null;
+    const pinyin = String(payload.pinyin || '').trim();
+    const translation = String(payload.translation || payload.ru || '').trim();
+    const dictId = payload.dictId || payload.dict_id || null;
+    const source = String(payload.source || 'practice').slice(0, 40);
+    const stamp = nowIso();
+    const existing = await db.get('SELECT * FROM errors WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+    if (existing) {
+      await db.run(
+        'UPDATE errors SET pinyin = ?, translation = ?, dict_id = COALESCE(?, dict_id), source = ?, missed_at = ?, resolved = 0 WHERE id = ?',
+        [pinyin || existing.pinyin, translation || existing.translation, dictId, source, stamp, existing.id],
+      );
+    } else {
+      await db.run(
+        `INSERT INTO errors (id, user_id, hanzi, pinyin, translation, dict_id, source, missed_at, resolved)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [id(), user.id, hanzi, pinyin, translation, dictId, source, stamp],
+      );
+    }
+    const card = await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+    if (card) {
+      await db.run(
+        'UPDATE cards SET due_at = ?, ease = ?, lapses = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        [stamp, Math.max(1.3, Number(card.ease) - 0.15), Number(card.lapses) + 1, stamp, card.id, user.id],
+      );
+    }
+    await bumpActivity(user, clock);
+    return db.get('SELECT * FROM errors WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+  }
+
+  async function statsFor(userId, clock) {
+    const cards = await db.all('SELECT * FROM cards WHERE user_id = ?', [userId]);
     const now = Date.now();
     const due = cards.filter((card) => new Date(card.due_at).getTime() <= now).length;
-    const learned = cards.filter((card) => card.repetitions >= 2 || card.interval_days >= 6).length;
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    const reviewsToday = q.reviewsToday.get(userId, start.toISOString()).n;
-    const completed = q.progress.all(userId).filter((row) => row.completed).length;
-    const fresh = q.userById.get(userId);
+    const learned = cards.filter((card) => Number(card.repetitions) >= 2 || Number(card.interval_days) >= 6).length;
+    const startIso = startOfLocalDayIso(clock.localDate, clock.tzOffset);
+    const reviewsTodayRow = await db.get(
+      'SELECT COUNT(*) AS n FROM reviews WHERE user_id = ? AND reviewed_at >= ?',
+      [userId, startIso],
+    );
+    const completed = (await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
+      .filter((row) => row.completed).length;
+    const fresh = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
+    const shown = displayStreak({
+      lastOn: fresh.last_review_on,
+      streak: fresh.streak,
+      freezes: fresh.streak_freezes,
+      today: clock.localDate,
+    });
+    const errors = (await db.all('SELECT * FROM errors WHERE user_id = ? AND resolved = 0', [userId])).length;
+    const daily = publicDaily(await db.get('SELECT * FROM daily_progress WHERE user_id = ? AND day = ?', [userId, clock.localDate]));
+    const challenge = challengeForDate(clock.localDate);
+    const seals = await db.all('SELECT * FROM seals WHERE user_id = ?', [userId]);
     return {
       cards: cards.length,
       due,
       learned,
-      reviewsToday,
+      reviewsToday: Number(reviewsTodayRow?.n) || 0,
       lessonsCompleted: completed,
       lessonsTotal: lessons.length,
-      streak: fresh.streak || 0,
+      streak: shown.streak,
+      streakActive: shown.active,
+      streakProtected: shown.protected,
+      streakFreezes: Number(fresh.streak_freezes) || 0,
+      welcomeBack: shown.welcomeBack,
+      lastActivityOn: fresh.last_review_on,
+      errors,
+      daily,
+      tea: teaSteps(daily),
+      challenge: { ...challenge, ...challengeProgress(challenge, daily) },
+      seals: seals.map((row) => row.seal_id),
+      memoryWrites: Number(fresh.memory_writes) || 0,
     };
   }
 
@@ -361,12 +505,32 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
       .slice(0, 8);
   }
 
+  async function importLessonWords(userId, lesson) {
+    let added = 0;
+    let skipped = 0;
+    const stamp = nowIso();
+    for (const dictId of lesson.vocab) {
+      const word = dictionaryById.get(dictId);
+      if (!word) { skipped += 1; continue; }
+      if (await insertWordCard(userId, word, stamp)) added += 1;
+      else skipped += 1;
+    }
+    return { added, skipped };
+  }
+
   async function handleApi(req, res, url) {
     const method = req.method || 'GET';
     const pathname = url.pathname;
+    const clock = clockFrom(req);
 
     if (method === 'GET' && pathname === '/api/health') {
-      return send(res, 200, { ok: true, name: 'Лаоша', words: dictionary.length, lessons: lessons.length });
+      return send(res, 200, {
+        ok: true,
+        name: 'Лаоша',
+        words: dictionary.length,
+        lessons: lessons.length,
+        storage: db.kind,
+      });
     }
 
     const hanziMatch = pathname.match(/^\/api\/hanzi\/(.+)$/);
@@ -391,8 +555,8 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
     }
 
     if (method === 'GET' && pathname === '/api/lessons') {
-      const user = authUser(req);
-      const progress = user ? q.progress.all(user.id) : [];
+      const user = await authUser(req);
+      const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
       const done = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
       return send(res, 200, {
         lessons: lessons.map((lesson) => ({
@@ -413,9 +577,9 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
     if (method === 'GET' && lessonMatch) {
       const lesson = lessonsById.get(lessonMatch[1]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
-      const user = authUser(req);
+      const user = await authUser(req);
       const row = user
-        ? db.prepare('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?').get(user.id, lesson.id)
+        ? await db.get('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?', [user.id, lesson.id])
         : null;
       return send(res, 200, {
         lesson: {
@@ -427,7 +591,7 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
     }
 
     if (method === 'POST' && pathname === '/api/auth/guest') {
-      const created = createGuest();
+      const created = await createGuest();
       return send(res, 200, { token: created.token, user: publicUser(created.user) });
     }
 
@@ -437,39 +601,46 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
       const password = String(body.password || '');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Введите почту целиком' });
       if (password.length < 6) return send(res, 400, { error: 'Пароль должен быть не короче 6 символов' });
-      if (q.userByEmail.get(email)) return send(res, 409, { error: 'Эта почта уже занята. Войдите с ней.' });
+      if (await db.get('SELECT * FROM users WHERE email = ?', [email])) {
+        return send(res, 409, { error: 'Эта почта уже занята. Войдите с ней.' });
+      }
 
-      const current = authUser(req);
+      const current = await authUser(req);
       if (current && !current.email) {
-        db.prepare('UPDATE users SET email = ?, password_hash = ?, is_guest = 0, display_name = ? WHERE id = ?')
-          .run(email, hashPassword(password), email.split('@')[0], current.id);
-        const user = q.userById.get(current.id);
+        await db.run(
+          'UPDATE users SET email = ?, password_hash = ?, is_guest = 0, display_name = ? WHERE id = ?',
+          [email, hashPassword(password), email.split('@')[0], current.id],
+        );
+        const user = await db.get('SELECT * FROM users WHERE id = ?', [current.id]);
         return send(res, 200, { token: bearer(req), user: publicUser(user) });
       }
 
       const userId = id();
-      q.insertUser.run(userId, email, hashPassword(password), null, null, email.split('@')[0], 0, JSON.stringify({ front: 'both' }), nowIso());
-      seedStarter(userId);
-      if (current?.is_guest) mergeInto(current.id, userId);
-      return send(res, 200, { token: createSession(userId), user: publicUser(q.userById.get(userId)) });
+      await db.run(
+        `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+        [userId, email, hashPassword(password), null, null, email.split('@')[0], 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
+      );
+      if (current?.is_guest) await mergeInto(current.id, userId);
+      return send(res, 200, { token: await createSession(userId), user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [userId])) });
     }
 
     if (method === 'POST' && pathname === '/api/auth/login') {
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
-      const user = q.userByEmail.get(email);
+      const user = await db.get('SELECT * FROM users WHERE email = ?', [email]);
       if (!user || !checkPassword(password, user.password_hash)) {
         return send(res, 401, { error: 'Почта или пароль не подошли' });
       }
-      const current = authUser(req);
+      const current = await authUser(req);
       if (current && current.id !== user.id) {
         if (current.telegram_id && current.telegram_id !== user.telegram_id) {
           return send(res, 409, { error: 'Этот Telegram уже связан с другим прогрессом. Задайте почту в профиле текущего аккаунта.' });
         }
-        if (current.is_guest || !current.email) mergeInto(current.id, user.id);
+        if (current.is_guest || !current.email) await mergeInto(current.id, user.id);
       }
-      return send(res, 200, { token: createSession(user.id), user: publicUser(q.userById.get(user.id)) });
+      return send(res, 200, { token: await createSession(user.id), user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])) });
     }
 
     if (method === 'POST' && pathname === '/api/auth/telegram') {
@@ -479,53 +650,61 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
       const tgUser = checked.user;
       const telegramId = String(tgUser.id);
       const displayName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || 'Лаоша';
-      const current = authUser(req);
-      let user = q.userByTelegram.get(telegramId);
+      const current = await authUser(req);
+      let user = await db.get('SELECT * FROM users WHERE telegram_id = ?', [telegramId]);
 
       if (!user && current && !current.telegram_id) {
-        db.prepare('UPDATE users SET telegram_id = ?, telegram_username = ?, display_name = ?, is_guest = 0 WHERE id = ?')
-          .run(telegramId, tgUser.username || null, displayName, current.id);
-        user = q.userById.get(current.id);
+        await db.run(
+          'UPDATE users SET telegram_id = ?, telegram_username = ?, display_name = ?, is_guest = 0 WHERE id = ?',
+          [telegramId, tgUser.username || null, displayName, current.id],
+        );
+        user = await db.get('SELECT * FROM users WHERE id = ?', [current.id]);
       } else if (!user) {
         const userId = id();
-        q.insertUser.run(userId, null, null, telegramId, tgUser.username || null, displayName, 0, JSON.stringify({ front: 'both' }), nowIso());
-        seedStarter(userId);
-        user = q.userById.get(userId);
+        await db.run(
+          `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+          [userId, null, null, telegramId, tgUser.username || null, displayName, 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES],
+        );
+        user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
       } else {
-        db.prepare('UPDATE users SET telegram_username = ?, display_name = COALESCE(display_name, ?) WHERE id = ?')
-          .run(tgUser.username || null, displayName, user.id);
-        user = q.userById.get(user.id);
+        await db.run(
+          'UPDATE users SET telegram_username = ?, display_name = COALESCE(display_name, ?) WHERE id = ?',
+          [tgUser.username || null, displayName, user.id],
+        );
+        user = await db.get('SELECT * FROM users WHERE id = ?', [user.id]);
       }
 
       if (current && current.id !== user.id && (current.is_guest || !current.email)) {
-        mergeInto(current.id, user.id);
+        await mergeInto(current.id, user.id);
       }
 
       return send(res, 200, {
-        token: createSession(user.id),
-        user: publicUser(q.userById.get(user.id)),
+        token: await createSession(user.id),
+        user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])),
         telegramVerified: Boolean(checked.verified),
       });
     }
 
     if (method === 'POST' && pathname === '/api/auth/logout') {
       const value = bearer(req);
-      if (value) q.deleteSession.run(value);
+      if (value) await db.run('DELETE FROM sessions WHERE token = ?', [value]);
       return send(res, 200, { ok: true });
     }
 
     if (method === 'GET' && pathname === '/api/me') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
+      await unlockSeals(user.id, clock);
       return send(res, 200, {
-        user: publicUser(user),
-        stats: statsFor(user.id),
+        user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])),
+        stats: await statsFor(user.id, clock),
         telegramVerification: botToken ? 'on' : 'off',
       });
     }
 
     if (method === 'PATCH' && pathname === '/api/me') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
       const body = await readBody(req);
       let prefs = {};
@@ -534,37 +713,77 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
         if (body.prefs.front === 'both' || body.prefs.front === 'hanzi') prefs.front = body.prefs.front;
       }
       const displayName = body.displayName ? String(body.displayName).trim().slice(0, 40) : user.display_name;
-      db.prepare('UPDATE users SET prefs = ?, display_name = ? WHERE id = ?').run(JSON.stringify(prefs), displayName, user.id);
-      return send(res, 200, { user: publicUser(q.userById.get(user.id)) });
+      await db.run('UPDATE users SET prefs = ?, display_name = ? WHERE id = ?', [JSON.stringify(prefs), displayName, user.id]);
+      return send(res, 200, { user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])) });
+    }
+
+    if (method === 'GET' && pathname === '/api/today') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const stats = await statsFor(user.id, clock);
+      const nextLesson = lessons.find((lesson) => {
+        const done = stats.lessonsCompleted;
+        return lesson.number === done + 1;
+      }) || lessons.find((lesson) => lesson.number === 1);
+      const progress = await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]);
+      const done = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
+      const recommended = lessons.find((lesson) => !done.has(lesson.id)) || lessons[lessons.length - 1];
+      return send(res, 200, {
+        stats,
+        nextLesson: recommended ? {
+          id: recommended.id,
+          number: recommended.number,
+          title: recommended.title,
+        } : nextLesson,
+        seals: SEALS.map((seal) => ({ ...seal, unlocked: stats.seals.includes(seal.id) })),
+      });
     }
 
     if (method === 'GET' && pathname === '/api/cards') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
-      return send(res, 200, { cards: q.cards.all(user.id).map(publicCard) });
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      return send(res, 200, { cards: cards.map(publicCard) });
     }
 
     if (method === 'POST' && pathname === '/api/cards') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
       const body = await readBody(req);
       const hanzi = String(body.hanzi || '').trim();
       const pinyin = String(body.pinyin || '').trim();
       const translation = String(body.translation || '').trim();
       if (!hanzi || !translation) return send(res, 400, { error: 'Нужны иероглиф и перевод' });
-      if (q.cardByHanzi.get(user.id, hanzi)) return send(res, 409, { error: 'Такое слово уже есть в колоде' });
+      if (await db.get('SELECT id FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi])) {
+        return send(res, 409, { error: 'Такое слово уже есть в колоде' });
+      }
       const stamp = nowIso();
       const cardId = id();
-      q.insertCard.run(
-        cardId, user.id, body.dictId || null, hanzi, pinyin || '—', translation,
-        JSON.stringify(normalizeExamples(body.examples)), String(body.notes || '').slice(0, 2000),
-        stamp, stamp, stamp,
+      await db.run(
+        `INSERT INTO cards
+          (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?)`,
+        [
+          cardId, user.id, body.dictId || null, hanzi, pinyin || '—', translation,
+          JSON.stringify(normalizeExamples(body.examples)), String(body.notes || '').slice(0, 2000),
+          stamp, stamp, stamp,
+        ],
       );
-      return send(res, 200, { card: publicCard(q.card.get(cardId, user.id)) });
+      await unlockSeals(user.id, clockFrom(req, body));
+      return send(res, 200, { card: publicCard(await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [cardId, user.id])) });
+    }
+
+    if (method === 'POST' && pathname === '/api/cards/starter') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const added = await seedStarter(user.id);
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      await unlockSeals(user.id, clock);
+      return send(res, 200, { added, cards: cards.map(publicCard), stats: await statsFor(user.id, clock) });
     }
 
     if (method === 'POST' && pathname === '/api/cards/import') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
       const body = await readBody(req);
       let ids = Array.isArray(body.dictIds) ? body.dictIds : [];
@@ -576,31 +795,22 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
       let added = 0;
       let skipped = 0;
       const stamp = nowIso();
-      db.exec('BEGIN');
-      try {
-        for (const dictId of ids) {
-          const word = dictionaryById.get(dictId);
-          if (!word) { skipped += 1; continue; }
-          if (q.cardByHanzi.get(user.id, word.hanzi)) { skipped += 1; continue; }
-          q.insertCard.run(
-            id(), user.id, word.id, word.hanzi, word.pinyin, word.ru,
-            JSON.stringify(word.examples), '', stamp, stamp, stamp,
-          );
-          added += 1;
-        }
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
+      for (const dictId of ids) {
+        const word = dictionaryById.get(dictId);
+        if (!word) { skipped += 1; continue; }
+        if (await insertWordCard(user.id, word, stamp)) added += 1;
+        else skipped += 1;
       }
-      return send(res, 200, { added, skipped, cards: q.cards.all(user.id).map(publicCard) });
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      await unlockSeals(user.id, clockFrom(req, body));
+      return send(res, 200, { added, skipped, cards: cards.map(publicCard) });
     }
 
     const cardMatch = pathname.match(/^\/api\/cards\/([^/]+)$/);
     if (cardMatch && method === 'PATCH') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
-      const card = q.card.get(cardMatch[1], user.id);
+      const card = await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [cardMatch[1], user.id]);
       if (!card) return send(res, 404, { error: 'Карточка не найдена' });
       const body = await readBody(req);
       const hanzi = body.hanzi != null ? String(body.hanzi).trim() : card.hanzi;
@@ -609,26 +819,29 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
       const notes = body.notes != null ? String(body.notes).slice(0, 2000) : card.notes;
       const examples = body.examples != null ? normalizeExamples(body.examples) : JSON.parse(card.examples || '[]');
       if (!hanzi || !translation) return send(res, 400, { error: 'Нужны иероглиф и перевод' });
-      const clash = q.cardByHanzi.get(user.id, hanzi);
+      const clash = await db.get('SELECT * FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
       if (clash && clash.id !== card.id) return send(res, 409, { error: 'Такое слово уже есть в колоде' });
-      q.updateCard.run(hanzi, pinyin, translation, JSON.stringify(examples), notes, nowIso(), card.id, user.id);
-      return send(res, 200, { card: publicCard(q.card.get(card.id, user.id)) });
+      await db.run(
+        'UPDATE cards SET hanzi = ?, pinyin = ?, translation = ?, examples = ?, notes = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        [hanzi, pinyin, translation, JSON.stringify(examples), notes, nowIso(), card.id, user.id],
+      );
+      return send(res, 200, { card: publicCard(await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [card.id, user.id])) });
     }
 
     if (cardMatch && method === 'DELETE') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
-      const card = q.card.get(cardMatch[1], user.id);
+      const card = await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [cardMatch[1], user.id]);
       if (!card) return send(res, 404, { error: 'Карточка не найдена' });
-      q.deleteCard.run(card.id, user.id);
+      await db.run('DELETE FROM cards WHERE id = ? AND user_id = ?', [card.id, user.id]);
       return send(res, 200, { ok: true });
     }
 
     const reviewMatch = pathname.match(/^\/api\/cards\/([^/]+)\/review$/);
     if (reviewMatch && method === 'POST') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
-      const card = q.card.get(reviewMatch[1], user.id);
+      const card = await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [reviewMatch[1], user.id]);
       if (!card) return send(res, 404, { error: 'Карточка не найдена' });
       const body = await readBody(req);
       const rating = String(body.rating || '');
@@ -640,37 +853,207 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
         lapses: card.lapses,
       }, rating);
       const stamp = nowIso();
-      q.reviewCard.run(next.ease, next.interval_days, next.repetitions, next.due_at, next.lapses, stamp, card.id, user.id);
-      q.insertReview.run(id(), user.id, card.id, rating, stamp);
-      bumpStreak(user);
+      await db.run(
+        'UPDATE cards SET ease = ?, interval_days = ?, repetitions = ?, due_at = ?, lapses = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        [next.ease, next.interval_days, next.repetitions, next.due_at, next.lapses, stamp, card.id, user.id],
+      );
+      await db.run(
+        'INSERT INTO reviews (id, user_id, card_id, rating, reviewed_at) VALUES (?, ?, ?, ?, ?)',
+        [id(), user.id, card.id, rating, stamp],
+      );
+      const local = clockFrom(req, body);
+      await bumpActivity(user, local);
+      await addDaily(user.id, local.localDate, { cards: 1 });
+      if (rating !== 'again') {
+        await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND hanzi = ?', [user.id, card.hanzi]);
+      }
+      await unlockSeals(user.id, local);
       return send(res, 200, {
-        card: publicCard(q.card.get(card.id, user.id)),
+        card: publicCard(await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [card.id, user.id])),
         intervalLabel: next.label,
-        stats: statsFor(user.id),
+        stats: await statsFor(user.id, local),
       });
     }
 
     const completeMatch = pathname.match(/^\/api\/lessons\/([a-z0-9-]+)\/complete$/);
     if (completeMatch && method === 'POST') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
       const lesson = lessonsById.get(completeMatch[1]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const body = await readBody(req);
       const completed = body.completed !== false;
-      q.upsertProgress.run(user.id, lesson.id, completed ? 1 : 0, completed ? nowIso() : null);
-      return send(res, 200, { completed, stats: statsFor(user.id) });
+      await db.run(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, lesson_id) DO UPDATE SET completed = excluded.completed, completed_at = excluded.completed_at`,
+        [user.id, lesson.id, completed ? 1 : 0, completed ? nowIso() : null],
+      );
+      const local = clockFrom(req, body);
+      if (completed) {
+        await bumpActivity(user, local);
+        await addDaily(user.id, local.localDate, { lessons: 1 });
+      }
+      await unlockSeals(user.id, local);
+      return send(res, 200, { completed, stats: await statsFor(user.id, local) });
+    }
+
+    const quizMatch = pathname.match(/^\/api\/lessons\/([a-z0-9-]+)\/quiz$/);
+    if (quizMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const lesson = lessonsById.get(quizMatch[1]);
+      if (!lesson) return send(res, 404, { error: 'Урок не найден' });
+      const body = await readBody(req);
+      const questions = lesson.quiz || [];
+      const answers = Array.isArray(body.answers) ? body.answers : [];
+      let score = 0;
+      questions.forEach((question, index) => {
+        if (answers[index] === question.correct) score += 1;
+      });
+      const total = questions.length || Number(body.total) || 0;
+      const passed = quizPassed(score, total);
+      const local = clockFrom(req, body);
+      await db.run(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at, quiz_score, quiz_total)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, lesson_id) DO UPDATE SET
+           completed = CASE WHEN excluded.completed = 1 THEN 1 ELSE lesson_progress.completed END,
+           completed_at = CASE WHEN excluded.completed = 1 THEN excluded.completed_at ELSE lesson_progress.completed_at END,
+           quiz_score = excluded.quiz_score,
+           quiz_total = excluded.quiz_total`,
+        [user.id, lesson.id, passed ? 1 : 0, passed ? nowIso() : null, score, total],
+      );
+      let imported = { added: 0, skipped: 0 };
+      if (passed) {
+        imported = await importLessonWords(user.id, lesson);
+        await bumpActivity(user, local);
+        await addDaily(user.id, local.localDate, { lessons: 1, quizzes: 1, quizBest: score, quizPerfect: score === total ? 1 : 0 });
+      } else {
+        await bumpActivity(user, local);
+        await addDaily(user.id, local.localDate, { quizzes: 1, quizBest: score });
+      }
+      const seals = await unlockSeals(user.id, local);
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      return send(res, 200, {
+        score,
+        total,
+        passed,
+        imported,
+        seals,
+        cards: cards.map(publicCard),
+        stats: await statsFor(user.id, local),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/activity') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const local = clockFrom(req, body);
+      const kind = String(body.kind || '');
+      const patch = {};
+      if (kind === 'cards') patch.cards = Number(body.count) || 1;
+      if (kind === 'write') {
+        patch.writes = Number(body.count) || 1;
+        if (body.memory) {
+          patch.memoryWrites = Number(body.count) || 1;
+          await db.run('UPDATE users SET memory_writes = memory_writes + ? WHERE id = ?', [Number(body.count) || 1, user.id]);
+        }
+      }
+      if (kind === 'quiz') {
+        patch.quizzes = 1;
+        patch.quizBest = Number(body.score) || 0;
+        if (body.perfect) patch.quizPerfect = 1;
+      }
+      if (kind === 'sentence') {
+        patch.sentences = 1;
+        if (body.clean) patch.sentenceClean = 1;
+      }
+      if (kind === 'lesson') patch.lessons = 1;
+      if (kind === 'game') {
+        patch.games = 1;
+        patch.gameScore = Number(body.score) || 0;
+      }
+      if (kind === 'tea') patch.teaPraised = 1;
+      const streak = await bumpActivity(user, local);
+      let daily = await addDaily(user.id, local.localDate, patch);
+      const challenge = challengeForDate(local.localDate);
+      const progress = challengeProgress(challenge, daily);
+      if (progress.done && !daily.challengeDone) {
+        daily = await addDaily(user.id, local.localDate, { challengeDone: 1 });
+      }
+      const seals = await unlockSeals(user.id, local);
+      return send(res, 200, {
+        daily,
+        tea: teaSteps(daily),
+        challenge: { ...challenge, ...challengeProgress(challenge, daily) },
+        streak,
+        seals,
+        stats: await statsFor(user.id, local),
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/errors') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const rows = await db.all(
+        'SELECT * FROM errors WHERE user_id = ? AND resolved = 0 ORDER BY missed_at DESC',
+        [user.id],
+      );
+      return send(res, 200, {
+        errors: rows.map((row) => ({
+          id: row.id,
+          hanzi: row.hanzi,
+          pinyin: row.pinyin,
+          translation: row.translation,
+          dictId: row.dict_id,
+          source: row.source,
+          missedAt: row.missed_at,
+        })),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/errors') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const local = clockFrom(req, body);
+      const row = await recordError(user, body, local);
+      if (!row) return send(res, 400, { error: 'Нужен иероглиф' });
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      return send(res, 200, {
+        error: {
+          id: row.id,
+          hanzi: row.hanzi,
+          pinyin: row.pinyin,
+          translation: row.translation,
+          source: row.source,
+        },
+        cards: cards.map(publicCard),
+        stats: await statsFor(user.id, local),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/errors/resolve') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const hanzi = String(body.hanzi || '').trim();
+      if (hanzi) await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+      else if (body.id) await db.run('UPDATE errors SET resolved = 1 WHERE user_id = ? AND id = ?', [user.id, body.id]);
+      return send(res, 200, { ok: true, stats: await statsFor(user.id, clockFrom(req, body)) });
     }
 
     if (method === 'GET' && pathname === '/api/stats') {
-      const user = requireUser(req, res);
+      const user = await requireUser(req, res);
       if (!user) return;
-      return send(res, 200, { stats: statsFor(user.id) });
+      return send(res, 200, { stats: await statsFor(user.id, clock) });
     }
 
     if (method === 'GET' && pathname === '/api/sentences') {
-      const user = authUser(req);
-      const progress = user ? q.progress.all(user.id) : [];
+      const user = await authUser(req);
+      const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
       const completed = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
       const highest = lessons.reduce((max, lesson) => (completed.has(lesson.id) ? Math.max(max, lesson.number) : max), 0);
       const openThrough = Math.max(1, highest || 1);
@@ -749,17 +1132,18 @@ export function createApp({ dataPath = DATA_PATH, botToken = process.env.TELEGRA
 
   return {
     db,
+    storage: db.kind,
     handle,
-    close() { db.close(); },
+    async close() { await db.close(); },
   };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const port = Number(process.env.PORT || 8787);
-  const app = createApp();
+  const app = await createApp();
   const server = http.createServer(app.handle);
   server.listen(port, '0.0.0.0', () => {
-    console.log(`Лаоша слушает http://127.0.0.1:${port}`);
+    console.log(`Лаоша слушает http://127.0.0.1:${port} (${app.storage})`);
   });
 }

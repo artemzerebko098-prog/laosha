@@ -131,6 +131,11 @@ function chooseTile(state, uid) {
   state.combo = 0;
   state.boardMistakes += 1;
   hooks.haptic?.('error');
+  hooks.onMistake?.({
+    hanzi: first?.hanzi || tile.hanzi,
+    pinyin: first?.pinyin || tile.pinyin,
+    translation: first?.translation || tile.translation,
+  });
   sfx.wrong();
   flashTiles([first.uid, tile.uid], 'wrong');
   paintHud(state);

@@ -7,6 +7,7 @@ let hintTimer = 0;
 let strokeIndex = 0;
 let missCount = 0;
 let loadToken = 0;
+let peekTimer = 0;
 
 export function hanChars(text) {
   return [...String(text || '')].filter((ch) => HAN.test(ch));
@@ -85,10 +86,54 @@ function showNextHint(level) {
 
 export function unmountHandwriting() {
   clearHint();
+  window.clearTimeout(peekTimer);
+  peekTimer = 0;
   loadToken += 1;
   writer = null;
   const target = document.getElementById('hanzi-target');
   if (target) target.innerHTML = '';
+}
+
+function startQuiz(session, hooks, token, level, opts) {
+  if (!writer || token !== loadToken) return;
+  const status = document.getElementById('write-status');
+  writer.quiz({
+    showHintAfterMisses: opts.showHintAfterMisses,
+    highlightOnComplete: true,
+    onMistake: () => {
+      missCount += 1;
+      hooks.haptic?.('warning');
+      hooks.onMistake?.();
+      if (status) {
+        status.textContent = missCount >= 2
+          ? 'Черта пока другая. Можно повторить спокойно.'
+          : 'Порядок черт важен. Попробуйте ещё раз.';
+      }
+      if (level === 'medium' && missCount >= 2 && writer) {
+        writer.showOutline();
+        writer.highlightStroke(strokeIndex);
+      }
+    },
+    onCorrectStroke: (strokeData) => {
+      strokeIndex = (strokeData?.strokeNum ?? strokeIndex) + 1;
+      missCount = 0;
+      hooks.haptic?.('light');
+      if (status) status.textContent = 'Верно. Следующая черта.';
+      showNextHint(level);
+    },
+    onComplete: () => {
+      hooks.haptic?.('success');
+      hooks.onCharComplete?.();
+    },
+  });
+  if (status) {
+    status.textContent = level === 'memory'
+      ? 'Сетка пустая: напишите знак по памяти.'
+      : level === 'medium'
+        ? 'Есть бледный контур. Подсказка появится после пары ошибок.'
+        : 'Бледный контур и подсказка следующей черты.';
+  }
+  showNextHint(level);
 }
 
 export async function mountHandwriting(session, hooks) {
@@ -140,99 +185,109 @@ export async function mountHandwriting(session, hooks) {
     },
   });
 
-  const startQuiz = () => {
-    if (!writer || token !== loadToken) return;
-    writer.quiz({
-      showHintAfterMisses: opts.showHintAfterMisses,
-      highlightOnComplete: true,
-      onMistake: () => {
-        missCount += 1;
-        hooks.haptic?.('warning');
-        if (status) {
-          status.textContent = missCount >= 2
-            ? 'Черта пока другая. Можно повторить спокойно.'
-            : 'Порядок черт важен. Попробуйте ещё раз.';
-        }
-        if (level === 'medium' && missCount >= 2 && writer) {
-          writer.showOutline();
-          writer.highlightStroke(strokeIndex);
-        }
-      },
-      onCorrectStroke: (strokeData) => {
-        strokeIndex = (strokeData?.strokeNum ?? strokeIndex) + 1;
-        missCount = 0;
-        hooks.haptic?.('light');
-        if (status) status.textContent = 'Верно. Следующая черта.';
-        showNextHint(level);
-      },
-      onComplete: () => {
-        hooks.haptic?.('success');
-        hooks.onCharComplete?.();
-      },
-    });
-    if (status) {
-      status.textContent = level === 'memory'
-        ? 'Сетка пустая: напишите знак по памяти.'
-        : level === 'medium'
-          ? 'Есть бледный контур. Подсказка появится после пары ошибок.'
-          : 'Бледный контур и подсказка следующей черты.';
-    }
-    showNextHint(level);
-  };
-
   writer.hideCharacter({ duration: 0 });
   if (!opts.showOutline) writer.hideOutline({ duration: 0 });
-  startQuiz();
+  startQuiz(session, hooks, token, level, opts);
+}
+
+export async function animateCurrentStrokes(session) {
+  if (!writer) return;
+  const status = document.getElementById('write-status');
+  if (status) status.textContent = 'Смотрите порядок черт.';
+  try {
+    writer.showCharacter({ duration: 0 });
+    await writer.animateCharacter();
+  } catch {
+    /* animation can be interrupted by remount */
+  }
+  if (!writer) return;
+  writer.hideCharacter({ duration: 0 });
+  const opts = levelOptions(session?.level);
+  if (!opts.showOutline) writer.hideOutline({ duration: 0 });
+  else writer.showOutline({ duration: 0 });
+}
+
+export function peekCharacter(session) {
+  if (!writer) return;
+  window.clearTimeout(peekTimer);
+  try {
+    writer.showCharacter({ duration: 120 });
+    if (session?.level !== 'memory') writer.showOutline({ duration: 120 });
+  } catch {
+    return;
+  }
+  peekTimer = window.setTimeout(() => {
+    if (!writer) return;
+    writer.hideCharacter({ duration: 180 });
+    if (session?.level === 'memory') writer.hideOutline({ duration: 0 });
+  }, 1000);
 }
 
 export function renderHandwriting(session, { esc, pyHtml }) {
   if (!session) return '<p class="empty">Готовлю прописи…</p>';
   if (!session.items.length) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
-      <p class="empty">Пока нет иероглифов для прописей. Добавьте слова в колоду.</p>`;
+      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
+      <p class="empty">Пока нет иероглифов для прописей. Пройдите урок или добавьте слова.</p>`;
   }
   if (session.done) {
     return `
-      <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+      <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
       <div class="summary">
         <p class="eyebrow">прописи</p>
         <h2>Знаки написаны</h2>
-        <p class="lede">Лаоша доволен спокойным темпом. Можно пройти ещё круг или вернуться к карточкам.</p>
+        <p class="lede">Лаоша доволен спокойным темпом. Можно пройти ещё круг или вернуться к плану дня.</p>
       </div>
       <div class="stack" style="margin-top:16px">
         <button class="primary" type="button" data-action="start-write">Ещё прописи</button>
-        <button class="ghost" type="button" data-action="go-study">К учёбе</button>
+        <button class="ghost" type="button" data-action="go-study">На сегодня</button>
       </div>`;
   }
 
   const item = session.items[session.index];
   const char = item.chars[session.charIndex];
+  const memory = session.level === 'memory';
   const levels = [
     ['easy', 'Легко'],
     ['medium', 'Средне'],
     ['memory', 'По памяти'],
   ];
+  const picker = session.items.length > 1 || item.chars.length > 1
+    ? `<div class="filters write-picker" aria-label="Выбор знака">
+        ${session.items.map((entry, index) => entry.chars.map((glyph, charIndex) => {
+          const on = index === session.index && charIndex === session.charIndex;
+          const label = memory ? `${entry.translation}` : glyph;
+          return `<button class="chip ${on ? 'on' : ''}" type="button" data-write-pick="${index}:${charIndex}">${esc(memory ? `${charIndex + 1}` : glyph)}<small>${esc(entry.pinyin)}</small></button>`;
+        }).join('')).join('')}
+      </div>`
+    : '';
   return `
-    <button class="back-link" type="button" data-action="go-study">← К учёбе</button>
+    <button class="back-link" type="button" data-action="go-study">← На сегодня</button>
     <p class="eyebrow">прописи · ${session.index + 1} из ${session.items.length}</p>
     <div class="segment three" role="group" aria-label="Сложность прописей">
       ${levels.map(([id, label]) => `<button type="button" data-write-level="${id}" class="${session.level === id ? 'on' : ''}">${label}</button>`).join('')}
     </div>
     <div class="write-meta">
-      <div class="write-hanzi">${esc(item.hanzi)}</div>
+      ${memory
+        ? `<div class="write-hanzi write-hanzi-hidden" aria-hidden="true">?</div>`
+        : `<div class="write-hanzi">${esc(item.hanzi)}</div>`}
       <div class="pinyin">${pyHtml(item.pinyin)}</div>
       <p class="lede">${esc(item.translation)}</p>
-      <p class="meta">Сейчас пишем: ${esc(char)}${item.chars.length > 1 ? ` · знак ${session.charIndex + 1} из ${item.chars.length}` : ''}</p>
+      <p class="meta">${memory
+        ? `Пишем по памяти${item.chars.length > 1 ? ` · знак ${session.charIndex + 1} из ${item.chars.length}` : ''}`
+        : `Сейчас пишем: ${esc(char)}${item.chars.length > 1 ? ` · знак ${session.charIndex + 1} из ${item.chars.length}` : ''}`}</p>
     </div>
+    ${picker}
     <div class="tianzige" id="tianzige">
       <div id="hanzi-target"></div>
     </div>
     <p class="write-status" id="write-status"></p>
-    <div class="row" style="justify-content:center;margin-bottom:12px">
+    <div class="row write-tools" style="justify-content:center;margin-bottom:12px;flex-wrap:wrap">
       <button class="icon-btn" type="button" data-speak-text="${esc(item.hanzi)}" aria-label="Прослушать">
         <svg viewBox="0 0 24 24"><path d="M4 10v4h3l4 3V7L7 10H4Z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/></svg>
       </button>
+      <button class="chip" type="button" data-action="write-animate">Показать порядок черт</button>
+      ${memory ? '<button class="chip" type="button" data-action="write-peek">Подглядеть на 1 сек</button>' : ''}
       <button class="chip" type="button" data-action="write-skip">Другой знак</button>
     </div>`;
 }

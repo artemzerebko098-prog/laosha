@@ -70,7 +70,9 @@ test('dynamic Today resolves four real user states', () => {
     dailyGoal: 5,
   }), 4);
   assert.equal(todayCopy(1).cta, 'Начать первый урок');
-  assert.match(todayCopy(1).title, /Тоны и пиньинь/);
+  assert.match(todayCopy(1, { lessonMinutes: 9 }).title, /Тоны и пиньинь/);
+  assert.match(todayCopy(1, { lessonMinutes: 9 }).title, /9 мин/);
+  assert.doesNotMatch(todayCopy(1, { lessonMinutes: 9 }).title, /~5/);
   assert.equal(todayCopy(2, { wordCount: 9 }).cta, 'Закрепить слова');
   assert.equal(todayCopy(4).title, 'На сегодня всё готово');
   const route = todayRoute({ state: 2, daily: { cards: 0, writes: 0, games: 0 } });

@@ -1,10 +1,12 @@
 import { TOUR_KEY } from './config.js';
 import {
   FIRST_WORD,
+  LEVEL_CHOICES,
   ONBOARDING_STEPS,
   isFirstWordCorrect,
   shuffledFirstWordOptions,
 } from '/shared/onboarding.js';
+import { PLACEMENT_QUESTIONS, recommendPlacement, scoreAssessment } from '/shared/assessments.js';
 import { DAILY_GOALS } from '/shared/today.js';
 import { mascotImg } from './mascot.js';
 import { icon } from './icons.js';
@@ -45,6 +47,10 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     picked: null,
     wordReady: false,
     celebrated: false,
+    placementIndex: 0,
+    placementAnswers: [],
+    placementPicked: null,
+    placementDone: false,
   };
 
   const finish = async (skipped = false) => {
@@ -84,6 +90,11 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     root.querySelector('[data-tour="skip"]').onclick = () => finish(true);
     root.querySelector('[data-tour="next"]')?.addEventListener('click', () => {
       if (session.step === 3 && !session.celebrated) return;
+      if (session.step === 1 && session.placementDone) {
+        session.step = 2;
+        paint();
+        return;
+      }
       if (session.step >= ONBOARDING_STEPS.length - 1) {
         finish(false);
         return;
@@ -94,8 +105,33 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     root.querySelectorAll('[data-level]').forEach((button) => {
       button.onclick = () => {
         session.chineseLevel = button.getAttribute('data-level');
-        session.step = 2;
+        if (session.chineseLevel === 'placement') {
+          session.step = 1;
+          session.placementIndex = 0;
+          session.placementAnswers = [];
+          session.placementPicked = null;
+          session.placementDone = false;
+        } else {
+          session.step = 2;
+        }
         paint();
+      };
+    });
+    root.querySelectorAll('[data-place-option]').forEach((button) => {
+      button.onclick = () => {
+        if (session.placementPicked) return;
+        session.placementPicked = button.getAttribute('data-place-option');
+        session.placementAnswers[session.placementIndex] = session.placementPicked;
+        paint();
+        window.setTimeout(() => {
+          if (session.placementIndex + 1 >= PLACEMENT_QUESTIONS.length) {
+            session.placementDone = true;
+          } else {
+            session.placementIndex += 1;
+            session.placementPicked = null;
+          }
+          paint();
+        }, 450);
       };
     });
     root.querySelectorAll('[data-goal]').forEach((button) => {
@@ -134,6 +170,7 @@ export function startTour({ force = false, speak, onComplete } = {}) {
 function primaryButton(session) {
   if (session.step === 0) return '<button class="primary" type="button" data-tour="next">Давай начнём</button>';
   if (session.step === 3 && session.celebrated) return '<button class="primary" type="button" data-tour="next">Войти в Лаошу</button>';
+  if (session.step === 1 && session.placementDone) return '<button class="primary" type="button" data-tour="next">Дальше</button>';
   return '';
 }
 
@@ -141,12 +178,32 @@ function stepBody(session) {
   if (session.step === 0) {
     return `<p class="lede">Привет, я Лаоша. Помогу тебе разобраться в китайском языке шаг за шагом. Начнём с простого и будем двигаться в твоём темпе.</p>`;
   }
+  if (session.step === 1 && session.chineseLevel === 'placement' && !session.placementDone) {
+    const question = PLACEMENT_QUESTIONS[session.placementIndex];
+    return `
+      <p class="lede">Короткий тест: ${session.placementIndex + 1} из ${PLACEMENT_QUESTIONS.length}</p>
+      <p><strong>${question.q}</strong></p>
+      <div class="stack">
+        ${question.options.map((option) => {
+          let cls = 'option';
+          if (session.placementPicked) {
+            if (option === question.correct) cls += ' correct';
+            else if (option === session.placementPicked) cls += ' wrong';
+          }
+          return `<button class="${cls}" type="button" data-place-option="${option}" ${session.placementPicked ? 'disabled' : ''}>${option}</button>`;
+        }).join('')}
+      </div>`;
+  }
+  if (session.step === 1 && session.placementDone) {
+    const result = scoreAssessment(PLACEMENT_QUESTIONS, session.placementAnswers);
+    const rec = recommendPlacement(result);
+    return `<div class="callout"><strong>${rec.title}</strong><p>${rec.text}</p></div>`;
+  }
   if (session.step === 1) {
     return `
-      <p class="lede">Ты уже изучал китайский?</p>
+      <p class="lede">С чего начнём?</p>
       <div class="stack">
-        <button class="option" type="button" data-level="zero">Начинаю с нуля</button>
-        <button class="option" type="button" data-level="familiar">Уже знаком с китайским</button>
+        ${LEVEL_CHOICES.map((item) => `<button class="option" type="button" data-level="${item.id}">${item.label}</button>`).join('')}
       </div>`;
   }
   if (session.step === 2) {

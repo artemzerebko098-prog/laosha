@@ -1,10 +1,11 @@
 export const HSK_LEVELS = [
-  { id: 1, label: 'HSK 1', ready: true },
-  { id: 2, label: 'HSK 2', ready: true },
-  { id: 3, label: 'HSK 3', ready: false },
+  { id: 1, label: 'HSK 1', subtitle: 'С нуля', ready: true },
+  { id: 2, label: 'HSK 2', subtitle: 'Базовый', ready: true },
+  { id: 3, label: 'HSK 3', subtitle: 'Продолжающий', ready: false },
 ];
 
 export const HSK_STORAGE_KEY = 'laosha.hskLevel';
+export const HSK_EXPLAINED_KEY = 'laosha.hskExplained';
 
 export function normalizeHskLevel(value, { allowComingSoon = true } = {}) {
   const level = Number(value);
@@ -15,6 +16,16 @@ export function normalizeHskLevel(value, { allowComingSoon = true } = {}) {
 
 export function isHskReady(level) {
   return normalizeHskLevel(level) !== 3;
+}
+
+export function hskLevelMeta(level) {
+  const id = normalizeHskLevel(level);
+  return HSK_LEVELS.find((item) => item.id === id) || HSK_LEVELS[0];
+}
+
+export function hskLevelCaption(level) {
+  const meta = hskLevelMeta(level);
+  return `${meta.label} · ${meta.subtitle}`;
 }
 
 export function wordHskLevel(word) {
@@ -59,7 +70,20 @@ export function parseHskQuery(value) {
 export function hskComingSoonCopy() {
   return {
     title: 'HSK 3 скоро',
-    text: 'Следующий выпуск — HSK 3. Сейчас можно спокойно пройти HSK 1 и HSK 2: слова, уроки и тренировка уже на месте.',
+    text: 'Следующий выпуск — HSK 3, уровень «Продолжающий». Сейчас можно спокойно пройти HSK 1 «С нуля» и HSK 2 «Базовый»: слова, уроки и тренировка уже на месте.',
     action: 'Вернуться к HSK 2',
+  };
+}
+
+export function hskExplainCopy() {
+  return {
+    title: 'Что такое HSK?',
+    text: 'HSK — это международные уровни китайского языка. В Лаоше они подписаны простыми словами, чтобы не гадать по аббревиатуре.',
+    levels: [
+      { id: 1, title: 'HSK 1 · С нуля', text: 'Первые звуки, фразы и слова. Можно начинать без подготовки.' },
+      { id: 2, title: 'HSK 2 · Базовый', text: 'Более длинные бытовые разговоры: сравнение, опыт, дорога, магазин.' },
+      { id: 3, title: 'HSK 3 · Продолжающий', text: 'Следующий выпуск. Пока спокойно закрываем HSK 1 и HSK 2.' },
+    ],
+    note: 'Переключатель уровня живёт в разделе «Уроки». Словарь, практика и игры смотрят на все уже изученные слова.',
   };
 }

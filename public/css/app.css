@@ -249,9 +249,22 @@ img { display: block; max-width: 100%; background: transparent; }
 .hsk-tab small {
   font-size: 10px;
   font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0.02em;
   color: var(--brass-ink);
+}
+.hsk-switch-wrap { margin: 0 0 14px; }
+.hsk-help { margin-top: 8px; }
+.chapter-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.chapter-art {
+  width: 36px;
+  height: 36px;
+  color: var(--muted);
+  flex: none;
 }
 .hsk-tab.on {
   background: var(--card);
@@ -816,8 +829,8 @@ h3 { font-size: 18px; letter-spacing: -0.03em; font-weight: 700; }
 .route-copy span { display: block; color: var(--muted); font-size: 14px; margin-top: 3px; line-height: 1.35; }
 .station-mascot {
   position: absolute;
-  width: 48px;
-  height: 56px;
+  width: 84px;
+  height: 98px;
   object-fit: contain;
   object-position: center bottom;
   border-radius: 0;
@@ -825,8 +838,8 @@ h3 { font-size: 18px; letter-spacing: -0.03em; font-weight: 700; }
   background: transparent;
   z-index: 2;
 }
-.route-station:not(.alt) .station-mascot { left: calc(50% - 86px); }
-.route-station.alt .station-mascot { right: calc(50% - 86px); }
+.route-station:not(.alt) .station-mascot { left: calc(50% - 112px); }
+.route-station.alt .station-mascot { right: calc(50% - 112px); }
 
 .prose { color: var(--text); line-height: 1.65; font-size: 16.5px; overflow-x: auto; }
 .prose .lead { font-size: 18px; color: var(--lead); }

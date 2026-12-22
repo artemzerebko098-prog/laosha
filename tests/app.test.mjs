@@ -54,8 +54,8 @@ async function call(port, pathname, { method = 'GET', token, body } = {}) {
 
 test('dictionary, pinyin and lessons are ready', () => {
   assert.ok(dictionary.length >= 300);
-  assert.equal(lessons.filter((lesson) => (lesson.hskLevel || 1) === 1).length, 12);
-  assert.equal(lessons.filter((lesson) => lesson.hskLevel === 2).length, 10);
+  assert.equal(lessons.filter((lesson) => (lesson.hskLevel || 1) === 1).length, 19);
+  assert.equal(lessons.filter((lesson) => lesson.hskLevel === 2).length, 19);
   const ma = suggestWords(dictionary, 'ma', 5).map((word) => word.hanzi);
   assert.deepEqual(ma, ['妈', '麻', '马', '骂', '吗']);
   assert.equal(suggestWords(dictionary, 'nihao', 1)[0].hanzi, '你好');
@@ -314,7 +314,7 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v12/);
+    assert.match(swBody, /laosha-shell-v13/);
     assert.match(swBody, /\/img\/laosha-tea\.png/);
     assert.match(swBody, /\/img\/game-catch\.jpg/);
     assert.match(swBody, /\/js\/icons\.js/);

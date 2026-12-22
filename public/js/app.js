@@ -12,6 +12,18 @@ import {
   todayRoute,
 } from '/shared/today.js';
 import { DICTIONARY_FILTERS, filterDictionaryCards } from '/shared/dictionary-filters.js';
+import { chapterArt } from '/shared/chapter-art.js';
+import { lessonMetaLine, lessonShortTitle, levelProgress, nextCourseLesson } from '/shared/course.js';
+import {
+  CHAPTER_CHECKPOINTS,
+  chapterReady,
+  LEVEL_TESTS,
+  levelReady,
+  PLACEMENT_QUESTIONS,
+  recommendPlacement,
+  scoreAssessment,
+} from '/shared/assessments.js';
+import { DIALOGUES, dialogueForLesson, dialogueStepCorrect } from '/shared/dialogues.js';
 import {
   createLessonFlow,
   currentLessonStep,
@@ -42,13 +54,13 @@ import {
   todayPrimaryAction,
 } from '/shared/study.js';
 import {
-  cardsForLevel,
   hskComingSoonCopy,
+  hskExplainCopy,
+  HSK_EXPLAINED_KEY,
   HSK_LEVELS,
   HSK_STORAGE_KEY,
   lessonsForLevel,
   normalizeHskLevel,
-  wordsForLevel,
 } from '/shared/hsk.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, mascotImg, praise } from './mascot.js';
@@ -98,6 +110,8 @@ const state = {
   builder: null,
   sentences: null,
   wordFilter: 'all',
+  assessment: null,
+  dialogue: null,
   wordQuery: '',
   wordDetail: null,
   lessonFlow: null,
@@ -134,6 +148,9 @@ const SUB = {
   errors: 'работа над ошибками',
   profile: 'результаты и настройки',
   faq: 'вопросы и контакты',
+  checkpoint: 'проверка главы',
+  levelTest: 'итоговый тест',
+  placement: 'определение уровня',
 };
 
 const FAQ = [
@@ -390,8 +407,7 @@ function frontToggle() {
 
 function rememberCards(cards) {
   state.allCards = cards || [];
-  const readyLevel = state.hskLevel === 3 ? 2 : state.hskLevel;
-  state.cards = cardsForLevel(state.allCards, state.allDictionary || [], readyLevel);
+  state.cards = [...state.allCards];
 }
 
 function applyHskLevel(level, { persist = true } = {}) {
@@ -399,8 +415,8 @@ function applyHskLevel(level, { persist = true } = {}) {
   localStorage.setItem(HSK_STORAGE_KEY, String(state.hskLevel));
   const readyLevel = state.hskLevel === 3 ? 2 : state.hskLevel;
   state.lessons = lessonsForLevel(state.allLessons || [], readyLevel);
-  state.dictionary = wordsForLevel(state.allDictionary || [], readyLevel);
-  state.cards = cardsForLevel(state.allCards || state.cards || [], state.allDictionary || [], readyLevel);
+  state.dictionary = [...(state.allDictionary || [])];
+  state.cards = [...(state.allCards || state.cards || [])];
   state.sentences = null;
   if (persist) {
     api('/api/me', { method: 'PATCH', body: { prefs: { hskLevel: state.hskLevel } } }).catch(() => {});
@@ -409,12 +425,35 @@ function applyHskLevel(level, { persist = true } = {}) {
 
 function hskSwitcher() {
   return `
-    <div class="hsk-switch" role="tablist" aria-label="Уровень HSK">
-      ${HSK_LEVELS.map((item) => `
-        <button class="hsk-tab ${state.hskLevel === item.id ? 'on' : ''} ${item.ready ? '' : 'soon'}" type="button" role="tab" aria-selected="${state.hskLevel === item.id}" data-hsk-level="${item.id}">
-          ${esc(item.label)}${item.ready ? '' : '<small>Скоро</small>'}
-        </button>`).join('')}
+    <div class="hsk-switch-wrap">
+      <div class="hsk-switch" role="tablist" aria-label="Уровень HSK">
+        ${HSK_LEVELS.map((item) => `
+          <button class="hsk-tab ${state.hskLevel === item.id ? 'on' : ''} ${item.ready ? '' : 'soon'}" type="button" role="tab" aria-selected="${state.hskLevel === item.id}" data-hsk-level="${item.id}">
+            <span>${esc(item.label)}</span>
+            <small>${esc(item.subtitle)}${item.ready ? '' : ' · Скоро'}</small>
+          </button>`).join('')}
+      </div>
+      <button class="chip hsk-help" type="button" data-action="explain-hsk" aria-label="Что такое HSK?">Что такое HSK?</button>
     </div>`;
+}
+
+function maybeExplainHsk() {
+  try {
+    if (localStorage.getItem(HSK_EXPLAINED_KEY) === '1') return;
+    localStorage.setItem(HSK_EXPLAINED_KEY, '1');
+  } catch { /* ignore */ }
+  explainHsk();
+}
+
+function explainHsk() {
+  const copy = hskExplainCopy();
+  openSheet(copy.title, `
+    <p class="lede">${esc(copy.text)}</p>
+    <div class="stack">
+      ${copy.levels.map((item) => `<div class="callout"><strong>${esc(item.title)}</strong><p>${esc(item.text)}</p></div>`).join('')}
+    </div>
+    <p class="meta" style="margin-top:12px">${esc(copy.note)}</p>
+  `);
 }
 
 function hskComingSoon() {
@@ -433,15 +472,13 @@ function hskComingSoon() {
 }
 
 function withHskChrome(html) {
-  if (state.hskLevel === 3 && !['profile', 'faq'].includes(state.view)) return hskComingSoon();
-  if (['catcher', 'lanterns', 'mahjong', 'write', 'review', 'quiz', 'builder', 'lesson', 'lessonQuiz'].includes(state.view)) {
-    return html;
-  }
-  return `${hskSwitcher()}${html}`;
+  if (state.view === 'lessons' && state.hskLevel === 3) return hskComingSoon();
+  if (state.view === 'lessons') return `${hskSwitcher()}${html}`;
+  return html;
 }
 
 function nextLesson() {
-  return state.lessons.find((lesson) => !lesson.completed) || state.lessons[0] || null;
+  return nextCourseLesson(state.allLessons || []) || state.lessons.find((lesson) => !lesson.completed) || state.lessons[0] || null;
 }
 
 function currentLessonMeta() {
@@ -531,8 +568,9 @@ function todayModel() {
   const stats = state.stats || {};
   const daily = stats.daily || {};
   const goal = dailyGoal();
+  const completed = (state.allLessons || []).filter((item) => item.completed).length;
   const stateId = resolveTodayState({
-    lessonsCompleted: stats.lessonsCompleted || 0,
+    lessonsCompleted: completed,
     daily,
     dailyGoal: goal,
   });
@@ -544,11 +582,14 @@ function todayModel() {
     due,
     hasLesson: Boolean(lesson && !lesson.completed),
   });
-  const wordCount = Math.max(state.cards.length, 9);
+  const firstLesson = (state.allLessons || []).find((item) => item.id === 'tones') || lesson;
+  const wordCount = firstLesson?.vocabCount || firstLesson?.vocab?.length || 9;
   const copy = todayCopy(stateId, {
-    wordCount: stats.lessonsCompleted === 1 ? 9 : wordCount,
+    wordCount: completed === 1 ? wordCount : Math.max(state.cards.length, wordCount),
     greeting: greeting(),
     remaining,
+    lessonTitle: firstLesson?.title || 'Тоны и пиньинь',
+    lessonMinutes: firstLesson?.minutes || 9,
   });
   const route = todayRoute({
     state: stateId,
@@ -573,11 +614,10 @@ function routeButtons(route) {
 }
 
 function renderToday() {
-  if (state.hskLevel === 3) return hskComingSoon();
   const model = todayModel();
   const stats = state.stats || {};
   if (model.stateId === 1) {
-    const lesson = state.lessons.find((item) => item.number === 1) || model.lesson;
+    const lesson = (state.allLessons || []).find((item) => item.id === 'tones') || model.lesson;
     return `
       <section class="hero-card today-welcome">
         ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
@@ -901,7 +941,7 @@ function filteredWords() {
       favorite: false,
       fresh: true,
     }))
-    : filterDictionaryCards(state.cards, state.wordFilter);
+    : filterDictionaryCards(state.cards, state.wordFilter, Date.now(), new Map((state.allDictionary || []).map((word) => [word.id, word])));
   return source.filter((card) => {
     if (!q) return true;
     if (card.hanzi.includes(raw)) return true;
@@ -941,38 +981,48 @@ function renderWords() {
 function renderLessons() {
   if (state.hskLevel === 3) return hskComingSoon();
   const done = state.lessons.filter((lesson) => lesson.completed).length;
-  const current = nextLesson();
+  const current = state.lessons.find((lesson) => !lesson.completed) || state.lessons[0];
   const chapters = groupLessonsByChapter(state.lessons, state.hskLevel === 3 ? 2 : state.hskLevel);
   const chapterCount = chapters.length;
+  const levelDone = levelReady(state.lessons, state.hskLevel === 3 ? 2 : state.hskLevel);
   return `
     <section class="route-head">
-      <p class="eyebrow">уроки · HSK ${state.hskLevel}</p>
+      <p class="eyebrow">уроки · HSK ${state.hskLevel} · ${state.hskLevel === 2 ? 'Базовый' : 'С нуля'}</p>
       <h2>Маршрут курса</h2>
       <p class="lede">${chapterCount} ${plural(chapterCount, 'глава', 'главы', 'глав')}. Пройдено ${done} из ${state.lessons.length}.</p>
     </section>
-    ${chapters.map((chapter) => `
+    ${chapters.map((chapter) => {
+      const ready = chapterReady(chapter, state.lessons);
+      const passed = Boolean(state.user?.prefs?.checkpoints?.[chapter.id]);
+      return `
       <section class="chapter-block">
-        <p class="eyebrow">${esc(chapter.title)}</p>
+        <div class="chapter-head">
+          ${chapterArt(chapter.id)}
+          <div>
+            <p class="eyebrow">${esc(chapter.title)}</p>
+            ${ready ? `<button class="chip ${passed ? 'on' : ''}" type="button" data-checkpoint="${esc(chapter.id)}">${passed ? 'Глава закрыта' : 'Контрольная главы'}</button>` : ''}
+          </div>
+        </div>
         <ol class="route-map">
           ${chapter.lessons.map((lesson, index) => {
             const visual = lessonVisualState(lesson, { currentId: current?.id });
             const stateClass = visual === 'completed' ? 'done' : visual === 'current' ? 'current' : visual === 'in-progress' ? 'progressing' : 'upcoming';
             const mark = lesson.completed ? icon('check') : String(lesson.number);
-            const words = lesson.vocabCount || 0;
-            const actionLabel = lessonButtonLabel(lesson, lesson);
             return `
             <li class="route-station ${stateClass} ${index % 2 ? 'alt' : ''}">
               ${visual === 'current' ? mascotImg('teach', 'station-mascot', '') : ''}
               <button class="route-node" type="button" data-lesson="${esc(lesson.id)}" aria-label="Урок ${lesson.number}: ${esc(lesson.title)}">${mark}</button>
               <button class="route-copy" type="button" data-lesson="${esc(lesson.id)}">
-                <strong>${esc(lesson.title)}</strong>
-                <span>${esc(actionLabel)} · ${lesson.completed ? 'пройден' : `${words} ${plural(words, 'слово', 'слова', 'слов')}`} · ${lesson.minutes} мин</span>
+                <strong>${esc(lessonShortTitle(lesson))}</strong>
+                <span>${esc(lessonMetaLine(lesson))}</span>
                 ${visual === 'in-progress' ? progressLine(lesson.theoryDone ? 0.7 : 0.35) : ''}
               </button>
             </li>`;
           }).join('')}
         </ol>
-      </section>`).join('')}`;
+      </section>`;
+    }).join('')}
+    ${levelDone ? `<button class="primary" type="button" data-level-test="${state.hskLevel === 2 ? 2 : 1}">Итоговый тест HSK ${state.hskLevel === 2 ? 2 : 1}</button>` : ''}`;
 }
 
 function renderSection(section) {
@@ -1068,17 +1118,31 @@ function renderLesson() {
   if (flow.stage === 'complete') {
     const quiz = state.lessonQuiz;
     const wordCount = lesson.vocabWords?.length || lesson.vocab?.length || 0;
-    body = `
+    const passed = quiz ? Boolean(quiz.passed) : Boolean(lesson.completed);
+    const score = quiz?.score ?? lesson.quizScore ?? '—';
+    const total = quiz?.questions?.length ?? lesson.quizTotal ?? lesson.quiz?.length ?? '—';
+    body = passed ? `
       <div class="summary">
         ${mascotImg('happy', 'mascot-figure', 'Лаоша радуется')}
         <p class="eyebrow">урок завершён</p>
         <h2>${esc(lesson.title)}</h2>
-        <p class="lede">${esc(metWordsPhrase(wordCount))}. Зачёт: ${quiz?.score ?? lesson.quizScore ?? '—'} из ${quiz?.questions?.length ?? lesson.quizTotal ?? lesson.quiz?.length ?? '—'}.</p>
+        <p class="lede">${esc(metWordsPhrase(wordCount))}. Зачёт: ${score} из ${total}.</p>
       </div>
       <div class="stack">
         ${(quiz?.missIds || []).length ? `<p class="lede">Ошибки к повторению: ${quiz.missIds.length}. Их можно сразу разобрать в практике.</p>
           <button class="primary" type="button" data-action="start-errors">Разобрать ошибки</button>` : '<p class="lede">Ошибок для разбора нет.</p>'}
         <button class="${(quiz?.missIds || []).length ? 'ghost' : 'primary'}" type="button" data-action="start-review">Закрепить знания</button>
+        <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
+      </div>` : `
+      <div class="summary">
+        ${mascotImg('support', 'mascot-figure', 'Лаоша поддерживает')}
+        <p class="eyebrow">зачёт пока не сдан</p>
+        <h2>${esc(lesson.title)}</h2>
+        <p class="lede">Зачёт: ${score} из ${total}. Нужно не меньше 75%. Слова попадут в словарь после успешного зачёта.</p>
+      </div>
+      <div class="stack">
+        ${(quiz?.missIds || []).length ? `<button class="primary" type="button" data-action="start-errors">Разобрать ошибки</button>` : ''}
+        <button class="${(quiz?.missIds || []).length ? 'ghost' : 'primary'}" type="button" data-action="start-lesson-quiz">Пройти зачёт ещё раз</button>
         <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
       </div>`;
   } else if (readyForQuiz || flow.stage === 'quiz') {
@@ -1123,6 +1187,36 @@ function renderLesson() {
       </div>
       ${flow.checkPicked != null ? feedbackCard(flow.checkOk, check.explanation || '') : ''}
       ${flow.checkPicked != null ? '<button class="primary" type="button" data-action="lesson-next">Дальше</button>' : ''}`;
+  } else if (step?.kind === 'dialogue') {
+    const dialogue = dialogueForLesson(lesson.id) || DIALOGUES[step.dialogueId] || null;
+    const session = state.dialogue?.lessonId === lesson.id ? state.dialogue : { lessonId: lesson.id, index: 0, picked: null, answers: [] };
+    state.dialogue = session;
+    const turn = dialogue?.steps?.[session.index];
+    body = !dialogue || !turn ? '<p class="empty">Диалог сейчас недоступен.</p>' : `
+      <p class="eyebrow">${esc(step.kicker || 'живая ситуация')}</p>
+      <h3>${esc(dialogue.title)}</h3>
+      <p class="lede">${esc(dialogue.scene)}</p>
+      <div class="callout">
+        <strong>${esc(turn.speaker)}</strong>
+        <p class="hanzi small">${esc(turn.zh)}</p>
+        <p>${esc(turn.py)}</p>
+        <p class="meta">${esc(turn.ru)}</p>
+        <button class="chip speak-chip" type="button" data-speak-text="${esc(turn.zh)}">${icon('speaker')} Слушать</button>
+      </div>
+      <p class="lede">${esc(turn.prompt)}</p>
+      <div class="stack">
+        ${turn.options.map((option) => {
+          let cls = 'option';
+          if (session.picked != null) {
+            if (option.zh === turn.correct) cls += ' correct';
+            else if (option.zh === session.picked) cls += ' wrong';
+          }
+          return `<button class="${cls}" type="button" data-dialogue-pick="${esc(option.zh)}" ${session.picked != null ? 'disabled' : ''}>
+            <strong>${esc(option.zh)}</strong><span class="meta">${esc(option.py)} · ${esc(option.ru)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      ${session.picked != null ? `<button class="primary" type="button" data-action="lesson-next">${session.index + 1 < dialogue.steps.length ? 'Дальше по диалогу' : 'К словам урока'}</button>` : ''}`;
   } else if (step?.kind === 'vocab') {
     const page = step.page || [];
     body = `
@@ -1220,7 +1314,7 @@ function renderProfile() {
         ${mascotImg('tea', 'greet-avatar', 'Лаоша')}
         <div>
           <h2>${esc(profileDisplayName(guest))}</h2>
-          <p class="lede">HSK ${state.hskLevel === 3 ? '3 · скоро' : state.hskLevel}: ${state.lessons.filter((lesson) => lesson.completed).length} ${plural(state.lessons.filter((lesson) => lesson.completed).length, 'урок', 'урока', 'уроков')} из ${state.lessons.length || 0} · вход: ${esc(signIn)}</p>
+          <p class="lede">HSK 1: ${levelProgress(state.allLessons || [], 1).completed} из ${levelProgress(state.allLessons || [], 1).total} · HSK 2: ${levelProgress(state.allLessons || [], 2).completed} из ${levelProgress(state.allLessons || [], 2).total} · вход: ${esc(signIn)}</p>
           <p class="status-pill ${guest ? 'guest' : 'synced'}">${guest ? 'Гость' : 'Синхронизировано'}</p>
         </div>
       </div>
@@ -1285,6 +1379,7 @@ function renderProfile() {
         <button class="ghost" type="button" data-action="open-faq">Помощь / FAQ</button>
         <button class="ghost" type="button" data-action="share-app">Поделиться приложением</button>
         <button class="ghost" type="button" data-action="replay-tour">Пройти обучение снова</button>
+        <button class="ghost" type="button" data-action="restart-placement">Определить уровень снова</button>
       </div>
       <div class="callout" style="margin-top:12px">
         <strong>Синхронизация</strong>
@@ -1469,6 +1564,62 @@ function leavePractice() {
   view.classList.remove('game-lock');
 }
 
+function startAssessment(kind, payload) {
+  const questions = payload.questions || [];
+  state.assessment = {
+    kind,
+    id: payload.id,
+    title: payload.title,
+    questions,
+    index: 0,
+    picked: null,
+    answers: [],
+    done: false,
+    result: null,
+  };
+  state.view = kind;
+  render();
+}
+
+function renderAssessment() {
+  const session = state.assessment;
+  if (!session) return '<p class="empty">Готовлю проверку…</p>';
+  if (session.done && session.result) {
+    const result = session.result;
+    const rec = session.kind === 'placement' ? recommendPlacement(result) : null;
+    return `
+      <button class="back-link" type="button" data-action="${session.kind === 'placement' ? 'go-profile' : 'go-lessons'}">← Назад</button>
+      <div class="summary">
+        ${mascotImg(result.pct >= 70 ? 'happy' : 'support', 'mascot-figure', 'Лаоша')}
+        <p class="eyebrow">${esc(session.title)}</p>
+        <h2>${result.score} из ${result.total} · ${result.pct}%</h2>
+      </div>
+      ${session.kind === 'levelTest' ? `<div class="stats">${result.skills.map((skill) => `<div class="stat"><b>${skill.pct}%</b><span>${esc(skill.label)}</span></div>`).join('')}</div>` : ''}
+      ${result.weakLessons?.length ? `<p class="lede">Стоит повторить: ${result.weakLessons.map((id) => esc((state.allLessons || []).find((lesson) => lesson.id === id)?.shortTitle || id)).join(', ')}</p>` : ''}
+      ${rec ? `<div class="callout"><strong>${esc(rec.title)}</strong><p>${esc(rec.text)}</p></div>
+        <button class="primary" type="button" data-lesson="${esc(rec.lessonId)}">Открыть рекомендованный урок</button>` : ''}
+      <button class="ghost" type="button" data-action="${session.kind === 'placement' ? 'go-profile' : 'go-lessons'}">Закрыть</button>`;
+  }
+  const question = session.questions[session.index];
+  return `
+    <button class="back-link" type="button" data-action="${session.kind === 'placement' ? 'go-profile' : 'go-lessons'}">← Назад</button>
+    ${progressLine(session.index / session.questions.length)}
+    <p class="eyebrow">${esc(session.title)} · ${session.index + 1} из ${session.questions.length}</p>
+    <h2>${esc(question.q)}</h2>
+    ${question.audioSamples?.length ? `<button class="chip speak-chip" type="button" data-speak-text="${esc(question.audioSamples[0])}">Слушать</button>` : ''}
+    <div class="stack" style="margin-top:14px">
+      ${question.options.map((option) => {
+        let cls = 'option';
+        if (session.picked != null) {
+          if (option === question.correct) cls += ' correct';
+          else if (option === session.picked) cls += ' wrong';
+        }
+        return `<button class="${cls}" type="button" data-assess-option="${esc(option)}" ${session.picked != null ? 'disabled' : ''}>${esc(option)}</button>`;
+      }).join('')}
+    </div>
+    ${session.picked != null ? `<p class="lede">${esc(question.explanation)}</p><button class="primary" type="button" data-action="assess-next">${session.index + 1 === session.questions.length ? 'Итог' : 'Дальше'}</button>` : ''}`;
+}
+
 function render() {
   if (state.view !== 'write') unmountHandwriting();
   if (state.view !== 'catcher') unmountCatcher();
@@ -1483,7 +1634,8 @@ function render() {
       || (nav === 'today' && ['today', 'study'].includes(state.view))
       || (nav === 'practice' && ['practice', 'review', 'quiz', 'builder', 'write', 'words', 'errors'].includes(state.view) && state.wordsFrom !== 'profile')
       || (nav === 'games' && ['catcher', 'lanterns', 'mahjong'].includes(state.view))
-      || (nav === 'lessons' && ['lesson', 'lessonQuiz'].includes(state.view))
+      || (nav === 'lessons' && ['lesson', 'lessonQuiz', 'checkpoint', 'levelTest'].includes(state.view))
+      || (nav === 'profile' && state.view === 'placement')
       || (nav === 'profile' && ['faq', 'words'].includes(state.view) && state.wordsFrom === 'profile');
     button.classList.toggle('on', active);
   });
@@ -1506,6 +1658,9 @@ function render() {
     lessonQuiz: renderLessonQuiz,
     profile: renderProfile,
     faq: renderFaq,
+    checkpoint: renderAssessment,
+    levelTest: renderAssessment,
+    placement: renderAssessment,
   };
   view.innerHTML = withHskChrome((map[state.view] || renderToday)());
   document.body.classList.toggle('has-inline-mascot', Boolean(view.querySelector('.hero-avatar, .mascot-figure, .station-mascot, .greet-avatar')));
@@ -2195,7 +2350,7 @@ function dealSentence(lessonId, previousId) {
 }
 
 async function startBuilder(lessonId = 'open') {
-  if (!state.sentences) state.sentences = await api(`/api/sentences?hsk=${state.hskLevel === 3 ? 2 : state.hskLevel}`);
+  if (!state.sentences) state.sentences = await api('/api/sentences');
   state.builder = dealSentence(lessonId);
   state.combo = 0;
   dismissPraise();
@@ -2362,8 +2517,13 @@ view.addEventListener('click', async (event) => {
 
   if (target.dataset.hskLevel) {
     applyHskLevel(Number(target.dataset.hskLevel));
+    maybeExplainHsk();
     if (state.view === 'lesson' || state.view === 'lessonQuiz') state.view = 'lessons';
     render();
+    return;
+  }
+  if (target.dataset.action === 'explain-hsk') {
+    explainHsk();
     return;
   }
   if (target.dataset.front) {
@@ -2871,8 +3031,81 @@ view.addEventListener('click', async (event) => {
     if (card) wordSheet(card);
     return;
   }
+  if (target.dataset.dialoguePick && state.lesson) {
+    const dialogue = dialogueForLesson(state.lesson.id);
+    const session = state.dialogue || { lessonId: state.lesson.id, index: 0, picked: null, answers: [] };
+    if (session.picked != null) return;
+    session.picked = target.dataset.dialoguePick;
+    session.answers[session.index] = session.picked;
+    state.dialogue = session;
+    const turn = dialogue?.steps?.[session.index];
+    if (turn && !dialogueStepCorrect(turn, session.picked)) {
+      reportError({ hanzi: turn.zh, pinyin: turn.py, translation: turn.ru, kind: 'sentence' }, 'dialogue');
+    }
+    render();
+    return;
+  }
+  if (target.dataset.assessOption && state.assessment) {
+    if (state.assessment.picked != null) return;
+    state.assessment.picked = target.dataset.assessOption;
+    state.assessment.answers[state.assessment.index] = state.assessment.picked;
+    render();
+    return;
+  }
+  if (target.dataset.action === 'assess-next' && state.assessment) {
+    const session = state.assessment;
+    if (session.picked == null) return;
+    if (session.index + 1 >= session.questions.length) {
+      const result = scoreAssessment(session.questions, session.answers);
+      session.result = result;
+      session.done = true;
+      try {
+        if (session.kind === 'checkpoint') {
+          await api(`/api/checkpoints/${session.id}`, { method: 'POST', body: { answers: session.answers } });
+        } else if (session.kind === 'levelTest') {
+          await api(`/api/level-test/${session.id}`, { method: 'POST', body: { answers: session.answers } });
+        } else if (session.kind === 'placement') {
+          const data = await api('/api/placement', { method: 'POST', body: { answers: session.answers } });
+          if (data.user) state.user = data.user;
+          if (data.recommendation?.level) applyHskLevel(data.recommendation.level);
+        }
+        await refreshAll();
+      } catch { /* local result still visible */ }
+      render();
+      return;
+    }
+    session.index += 1;
+    session.picked = null;
+    render();
+    return;
+  }
+  if (target.dataset.checkpoint) {
+    const checkpoint = CHAPTER_CHECKPOINTS[target.dataset.checkpoint];
+    if (checkpoint) startAssessment('checkpoint', checkpoint);
+    return;
+  }
+  if (target.dataset.levelTest) {
+    const test = LEVEL_TESTS[Number(target.dataset.levelTest)];
+    if (test) startAssessment('levelTest', { ...test, id: test.level });
+    return;
+  }
+  if (target.dataset.action === 'restart-placement') {
+    startAssessment('placement', { id: 'placement', title: 'Определение уровня', questions: PLACEMENT_QUESTIONS });
+    return;
+  }
   if (target.dataset.action === 'lesson-next' && state.lessonFlow && state.lesson) {
     if (state.lessonFlow.stage === 'complete' || state.lessonFlow.stage === 'quiz') return;
+    const current = currentLessonStep(state.lesson, state.lessonFlow).step;
+    if (current?.kind === 'dialogue' && state.dialogue) {
+      const dialogue = dialogueForLesson(state.lesson.id);
+      if (state.dialogue.picked == null) return;
+      if (state.dialogue.index + 1 < (dialogue?.steps.length || 0)) {
+        state.dialogue.index += 1;
+        state.dialogue.picked = null;
+        render();
+        return;
+      }
+    }
     const next = nextLessonStep(state.lessonFlow, state.lesson);
     state.lessonFlow = next;
     try {
@@ -2928,6 +3161,7 @@ view.addEventListener('click', async (event) => {
     try {
       const data = await api(`/api/lessons/${target.dataset.lesson}`);
       state.lesson = data.lesson;
+      state.dialogue = { lessonId: data.lesson.id, index: 0, picked: null, answers: [] };
       state.lessonFlow = createLessonFlow(data.lesson, data.lesson.completed ? 0 : data.lesson.stepIndex || 0);
       const listItem = state.lessons.find((item) => item.id === data.lesson.id);
       if (listItem) {

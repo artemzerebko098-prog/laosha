@@ -35,7 +35,7 @@ export function remainingMinutes({ daily = {}, goal = 5, due = 0, hasLesson = fa
   const plan = dailyGoalPlan(goal);
   let minutes = 0;
   if ((daily.cards || 0) < plan.cards) minutes += Math.max(2, Math.ceil(Math.max(due, plan.cards - (daily.cards || 0)) * 0.4));
-  if (hasLesson && (daily.lessons || 0) < 1) minutes += 5;
+  if (hasLesson && (daily.lessons || 0) < 1) minutes += 9;
   if ((daily.writes || 0) < plan.writes) minutes += 2;
   if ((daily.games || 0) < plan.games) minutes += 2;
   return Math.max(1, Math.min(plan.minutes + 4, minutes || 1));
@@ -129,11 +129,11 @@ export function nextUnfinishedStep(route = []) {
   return route.find((row) => !row.done && row.action) || null;
 }
 
-export function todayCopy(state, { wordCount = 9, greeting = 'Добрый день', remaining = 8 } = {}) {
+export function todayCopy(state, { wordCount = 9, greeting = 'Добрый день', remaining = 8, lessonTitle = 'Тоны и пиньинь', lessonMinutes = 9 } = {}) {
   if (state === 1) {
     return {
       kicker: 'первый шаг',
-      title: 'Твой первый урок: Тоны и пиньинь · ~5 минут',
+      title: `Твой первый урок: ${lessonTitle} · ${lessonMinutes} мин`,
       cta: 'Начать первый урок',
       bullets: ['Различать китайские тоны', 'Произносить первые слова', 'Читать пиньинь'],
     };

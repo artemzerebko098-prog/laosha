@@ -107,8 +107,8 @@ test('HSK 1 and HSK 2 lessons are complete and references resolve', () => {
   const ids = new Set(dictionary.map((word) => word.id));
   const hsk1 = lessonsForLevel(lessons, 1);
   const hsk2 = lessonsForLevel(lessons, 2);
-  assert.equal(hsk1.length, 12);
-  assert.equal(hsk2.length, 10);
+  assert.equal(hsk1.length, 19);
+  assert.equal(hsk2.length, 19);
   assert.deepEqual(auditQuizSteps(lessons), []);
   for (const lesson of lessons) {
     assert.ok(lesson.hskLevel === 1 || lesson.hskLevel === 2, lesson.id);
@@ -128,7 +128,7 @@ test('HSK 1 and HSK 2 lessons are complete and references resolve', () => {
   for (const hanzi of HSK1_OFFICIAL) assert.ok(covered.has(hanzi), `HSK 1 ${hanzi} is not in any lesson`);
   for (const hanzi of HSK2_OFFICIAL) assert.ok(covered.has(hanzi), `HSK 2 ${hanzi} is not in any lesson`);
   assert.equal(groupLessonsByChapter(hsk1, 1).length, 6);
-  assert.equal(groupLessonsByChapter(hsk2, 2).length, 4);
+  assert.equal(groupLessonsByChapter(hsk2, 2).length, 5);
 });
 
 test('level helpers keep HSK 2 cumulative and preserve custom cards', () => {
@@ -158,15 +158,15 @@ test('API filters lessons, dictionary and sentences by HSK level', async () => {
     const health = await call(port, '/api/health');
     assert.equal(health.data.hsk1Official, 150);
     assert.equal(health.data.hsk2Official, 152);
-    assert.equal(health.data.hsk1Lessons, 12);
-    assert.equal(health.data.hsk2Lessons, 10);
+    assert.equal(health.data.hsk1Lessons, 19);
+    assert.equal(health.data.hsk2Lessons, 19);
 
     const allLessons = await call(port, '/api/lessons');
     const hsk1Lessons = await call(port, '/api/lessons?hsk=1');
     const hsk2Lessons = await call(port, '/api/lessons?hsk=2');
-    assert.equal(allLessons.data.lessons.length, 22);
-    assert.equal(hsk1Lessons.data.lessons.length, 12);
-    assert.equal(hsk2Lessons.data.lessons.length, 10);
+    assert.equal(allLessons.data.lessons.length, 38);
+    assert.equal(hsk1Lessons.data.lessons.length, 19);
+    assert.equal(hsk2Lessons.data.lessons.length, 19);
     assert.ok(hsk1Lessons.data.lessons.every((lesson) => lesson.hskLevel === 1));
     assert.ok(hsk2Lessons.data.lessons.every((lesson) => lesson.hskLevel === 2));
     assert.equal(hsk1Lessons.data.lessons[0].id, 'tones');
@@ -179,7 +179,7 @@ test('API filters lessons, dictionary and sentences by HSK level', async () => {
     assert.ok(hsk1Words.data.words.every((word) => word.hanzi !== '比'));
 
     const sentences = await call(port, '/api/sentences?hsk=2');
-    assert.equal(sentences.data.lessons.length, 10);
+    assert.equal(sentences.data.lessons.length, 19);
     assert.ok(sentences.data.lessons.every((lesson) => lesson.hskLevel === 2));
 
     const guest = await call(port, '/api/auth/guest', { method: 'POST', body: {} });
@@ -210,8 +210,10 @@ test('HSK switcher is present in the shell and service worker caches the new hel
   assert.match(js, /data-hsk-level/);
   assert.match(js, /HSK 3/);
   assert.match(js, /Скоро/);
+  assert.match(js, /С нуля/);
+  assert.match(js, /Базовый/);
   assert.match(css, /\.hsk-switch/);
-  assert.match(sw, /laosha-shell-v12/);
+  assert.match(sw, /laosha-shell-v13/);
   assert.match(sw, /\/shared\/hsk\.js/);
   assert.match(html, /id="view"/);
 });

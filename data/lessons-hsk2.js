@@ -1,4 +1,6 @@
 import { hsk2LessonsRest } from './lessons-hsk2-rest.js';
+import { hsk2LifeLessons } from './lessons-hsk2-life.js';
+import { hsk2DayLessons } from './lessons-hsk2-day.js';
 
 const hsk2LessonsCore = [
   {
@@ -6,6 +8,7 @@ const hsk2LessonsCore = [
     number: 1,
     hskLevel: 2,
     title: 'Сравнение: 比 и 最',
+    shortTitle: 'Кто выше?',
     kicker: 'Кто выше',
     minutes: 10,
     summary: 'Как сравнить двух людей и как сказать «самый высокий» без лишних слов.',
@@ -53,6 +56,7 @@ const hsk2LessonsCore = [
     number: 2,
     hskLevel: 2,
     title: 'Опыт: частица 过',
+    shortTitle: 'Я бывал там',
     kicker: 'Бывало',
     minutes: 10,
     summary: 'Как сказать, что ты уже бывал, пробовал или видел что-то хотя бы раз.',
@@ -67,7 +71,7 @@ const hsk2LessonsCore = [
         { zh: '我没看过这个电影。', py: 'Wǒ méi kàn guo zhège diànyǐng.', ru: 'Я не смотрел этот фильм.' },
       ] },
       { type: 'p', text: '过 после глагола обычно читается нейтрально: guo. В словаре словарная форма — guò, а в живой фразе частица лёгкая.' },
-      { type: 'callout', title: 'Отрицание опыта', text: 'Опыт отрицают через 没 или 没有, не через 不: 我没去过. 不过过 не говорят.' },
+      { type: 'callout', title: 'Отрицание опыта', text: 'Опыт отрицают через 没 или 没有, не через 不: 我没去过北京. 不过过 не говорят.' },
       { type: 'h', text: 'Когда это полезно' },
       { type: 'p', text: '过 удобно в разговоре о поездках и еде: 我去过中国, 我吃过烤鸭. 去年 я был там в прошлом году — это уже конкретное время, тогда чаще 了 или просто дата, а не 过.' },
       { type: 'audio', items: [
@@ -90,4 +94,4 @@ const hsk2LessonsCore = [
   },
 ];
 
-export const hsk2Lessons = [...hsk2LessonsCore, ...hsk2LessonsRest];
+export const hsk2Lessons = [...hsk2LessonsCore, ...hsk2LessonsRest, ...hsk2LifeLessons, ...hsk2DayLessons];

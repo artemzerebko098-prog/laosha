@@ -15,8 +15,10 @@ export function hanChars(text) {
   return [...String(text || '')].filter((ch) => HAN.test(ch));
 }
 
-export function practiceItems(cards, dictionary, { fallback = false } = {}) {
-  const source = cards.length ? cards : (fallback ? dictionary.filter((word) => word.hsk === 1) : []);
+export function practiceItems(cards, dictionary, { fallback = false, hskLevel = 1 } = {}) {
+  const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
+  const levelWords = dictionary.filter((word) => Number(word.hsk) <= maxLevel);
+  const source = cards.length ? cards : (fallback ? levelWords : []);
   const items = [];
   const seen = new Set();
   for (const entry of source) {
@@ -34,7 +36,7 @@ export function practiceItems(cards, dictionary, { fallback = false } = {}) {
     });
   }
   if (items.length || !fallback) return items;
-  return dictionary.filter((word) => word.hsk === 1).slice(0, 24).map((word) => ({
+  return levelWords.slice(0, 24).map((word) => ({
     hanzi: word.hanzi,
     pinyin: word.pinyin,
     translation: word.ru,

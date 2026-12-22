@@ -222,6 +222,44 @@ img { display: block; max-width: 100%; background: transparent; }
 .brand-sub, .muted, .eyebrow { color: var(--muted); }
 .brand-sub { margin: 2px 0 0; font-size: 14px; }
 
+.hsk-switch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 4px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.hsk-tab {
+  min-height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 14px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+.hsk-tab small {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--brass-ink);
+}
+.hsk-tab.on {
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+.hsk-soon { margin-top: 4px; }
+
 .view {
   flex: 1;
   overflow: auto;

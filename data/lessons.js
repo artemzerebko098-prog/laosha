@@ -1,4 +1,7 @@
 import { LESSON_STEPS, QUIZ_LINKS } from './lesson-steps.js';
+import { extraLessons } from './lessons-extra.js';
+import { hsk2Lessons } from './lessons-hsk2.js';
+import { buildExtraLessonSteps, extraQuizLinks } from './lesson-steps-extra.js';
 
 export const lessons = [
   {
@@ -429,14 +432,18 @@ export const lessons = [
       { id: 'questions-q4', q: 'Как спросить «как тебя зовут»?', options: ['你叫什么？', '你是学生吗？', '现在几点？', '你去哪儿？'], correct: '你叫什么？', explanation: '你叫什么？ — «называешься как». 叫什么 стоит на месте имени, порядок слов не переворачивают.', audioSamples: ["你叫什么"] },
     ],
   },
+  ...extraLessons,
+  ...hsk2Lessons,
 ];
 
 for (const lesson of lessons) {
-  lesson.steps = LESSON_STEPS[lesson.id] || [];
+  lesson.hskLevel = lesson.hskLevel === 2 ? 2 : 1;
+  const extraLinks = extraQuizLinks(lesson);
+  lesson.steps = LESSON_STEPS[lesson.id] || (extraLessons.concat(hsk2Lessons).some((item) => item.id === lesson.id) ? buildExtraLessonSteps(lesson) : []);
   lesson.vocabPageSize = lesson.id === 'tones' || lesson.id === 'greetings' ? 3 : 4;
   lesson.quiz = (lesson.quiz || []).map((question) => ({
     ...question,
-    ...(QUIZ_LINKS[question.id] || {}),
+    ...(QUIZ_LINKS[question.id] || extraLinks[question.id] || {}),
   }));
 }
 

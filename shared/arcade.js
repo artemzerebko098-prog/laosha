@@ -18,9 +18,11 @@ export function shuffle(list, rng = Math.random) {
   return arr;
 }
 
-export function gamePool(cards = [], dictionary = [], { fallback = true } = {}) {
+export function gamePool(cards = [], dictionary = [], { fallback = true, hskLevel = 1 } = {}) {
+  const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
+  const levelWords = dictionary.filter((word) => Number(word.hsk) <= maxLevel);
   const useFallback = Boolean(fallback) && cards.length < 4;
-  const source = (useFallback ? dictionary.filter((word) => word.hsk === 1) : cards)
+  const source = (useFallback ? levelWords : cards)
     .map((entry) => ({
       hanzi: entry.hanzi,
       pinyin: entry.pinyin,
@@ -37,7 +39,7 @@ export function gamePool(cards = [], dictionary = [], { fallback = true } = {}) 
   if (!fallback || unique.length >= 4) return unique;
   const fallbackWords = [];
   const fallbackSeen = new Set(unique.map((item) => item.hanzi));
-  for (const word of dictionary.filter((entry) => entry.hsk === 1)) {
+  for (const word of levelWords) {
     if (!word.hanzi || !word.ru || fallbackSeen.has(word.hanzi)) continue;
     fallbackSeen.add(word.hanzi);
     fallbackWords.push({ hanzi: word.hanzi, pinyin: word.pinyin, translation: word.ru });

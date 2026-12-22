@@ -1,12 +1,21 @@
 import { isHardCard } from './study.js';
 
 export const GAME_SOURCES = [
-  { id: 'last', label: 'Слова последнего урока' },
   { id: 'studied', label: 'Все изученные слова' },
+  { id: 'hsk1', label: 'HSK 1 · С нуля' },
+  { id: 'hsk2', label: 'HSK 2 · Базовый' },
+  { id: 'last', label: 'Слова последнего урока' },
   { id: 'hard', label: 'Сложные слова' },
   { id: 'favorites', label: 'Избранное' },
+  { id: 'theme-food', label: 'Тема: еда' },
+  { id: 'theme-travel', label: 'Тема: дорога' },
   { id: 'course', label: 'Все слова курса' },
 ];
+
+const THEME_IDS = {
+  'theme-food': ['chi', 'he', 'shui', 'cha', 'mifan', 'xihuan', 'xiang', 'yao', 'cai', 'pingguo', 'shuiguo', 'haochi', 'kafei', 'niunai', 'mian', 'jidan', 'yu', 'xigua', 'yangrou'],
+  'theme-travel': ['piao', 'gongjiaoche', 'huochezhan', 'jichang', 'binguan', 'chu-out', 'jin-enter', 'cong', 'dao', 'li-away', 'wang', 'lu', 'zuobian', 'youbian', 'pangbian', 'zou', 'yuan', 'jin', 'chuzuche', 'feiji'],
+};
 
 export const GAME_MODES = [
   { id: 'calm', label: 'Спокойный', speed: 0.72, hearts: 4, duration: 90 },
@@ -19,7 +28,7 @@ export function gameModeById(id) {
 }
 
 export function lastCompletedLesson(lessons = []) {
-  const done = [...lessons].filter((lesson) => lesson.completed).sort((a, b) => b.number - a.number);
+  const done = [...lessons].filter((lesson) => lesson.completed);
   return done[0] || lessons.find((lesson) => lesson.number === 1) || null;
 }
 
@@ -29,12 +38,30 @@ export function cardsForGameSource(cards = [], dictionary = [], {
   now = Date.now(),
   hskLevel = 1,
 } = {}) {
+  const dictById = new Map((dictionary || []).map((word) => [word.id, word]));
+  const withLevel = (card) => {
+    const word = dictById.get(card.dictId || card.dict_id);
+    return Number(card.hsk || word?.hsk || 1);
+  };
   if (source === 'course') {
     const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
     return dictionary.filter((word) => Number(word.hsk) <= maxLevel).map((word) => ({
       hanzi: word.hanzi,
       pinyin: word.pinyin,
       translation: word.ru || word.translation,
+      dictId: word.id,
+    }));
+  }
+  if (source === 'hsk1') return cards.filter((card) => withLevel(card) === 1);
+  if (source === 'hsk2') return cards.filter((card) => withLevel(card) === 2);
+  if (THEME_IDS[source]) {
+    const ids = new Set(THEME_IDS[source]);
+    const fromCards = cards.filter((card) => ids.has(card.dictId) || ids.has(card.dict_id));
+    if (fromCards.length) return fromCards;
+    return dictionary.filter((word) => ids.has(word.id)).map((word) => ({
+      hanzi: word.hanzi,
+      pinyin: word.pinyin,
+      translation: word.ru,
       dictId: word.id,
     }));
   }

@@ -20,6 +20,12 @@ export const ONBOARDING_STEPS = [
   { id: 'word', title: 'Первое слово' },
 ];
 
+export const LEVEL_CHOICES = [
+  { id: 'zero', label: 'Начинаю с нуля' },
+  { id: 'familiar', label: 'Уже изучал китайский' },
+  { id: 'placement', label: 'Хочу определить свой уровень' },
+];
+
 export function shuffledFirstWordOptions(rng = Math.random) {
   return shuffle(FIRST_WORD_OPTIONS, rng);
 }
@@ -30,9 +36,12 @@ export function isFirstWordCorrect(answer) {
 
 export function saveOnboardingPrefs(prefs = {}, patch = {}) {
   const next = { ...prefs };
-  if (patch.chineseLevel === 'zero' || patch.chineseLevel === 'familiar') {
+  if (patch.chineseLevel === 'zero' || patch.chineseLevel === 'familiar' || patch.chineseLevel === 'placement') {
     next.chineseLevel = patch.chineseLevel;
   }
+  if (patch.placementLessonId) next.placementLessonId = patch.placementLessonId;
+  if (patch.placementLevel === 1 || patch.placementLevel === 2) next.placementLevel = patch.placementLevel;
+  if (patch.placementDone) next.placementDone = true;
   if (patch.dailyGoal != null) next.dailyGoal = normalizeDailyGoal(patch.dailyGoal);
   if (patch.onboardingDone) next.onboardingDone = true;
   if (patch.firstWordLearned) next.firstWordLearned = true;

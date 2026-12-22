@@ -85,6 +85,8 @@ test('word statuses and lesson completion copy stay consistent', () => {
     DICTIONARY_FILTERS.filter((item) => ['new', 'learning', 'reinforcing', 'mastered'].includes(item.id)).map((item) => item.label),
     ['Новые', 'Изучаю', 'Закрепляю', 'Выучено'],
   );
+  assert.ok(DICTIONARY_FILTERS.some((item) => item.id === 'hsk1'));
+  assert.ok(DICTIONARY_FILTERS.some((item) => item.id === 'custom' && item.label === 'Мои слова'));
   const knowledge = knowledgeProgress([
     { repetitions: 0, intervalDays: 0, dueAt: '2099-01-01' },
     { repetitions: 1, intervalDays: 1, dueAt: '2099-01-01' },

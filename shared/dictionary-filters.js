@@ -2,13 +2,22 @@ import { isDueCard, isHardCard, isMasteredWord, knowledgeProgress, wordStatus } 
 
 export const DICTIONARY_FILTERS = [
   { id: 'all', label: 'Все слова' },
+  { id: 'hsk1', label: 'HSK 1' },
+  { id: 'hsk2', label: 'HSK 2' },
   { id: 'new', label: 'Новые' },
   { id: 'learning', label: 'Изучаю' },
   { id: 'reinforcing', label: 'Закрепляю' },
   { id: 'hard', label: 'Сложные' },
   { id: 'mastered', label: 'Выучено' },
   { id: 'favorites', label: 'Избранное' },
-  { id: 'custom', label: 'Добавленные мной' },
+  { id: 'custom', label: 'Мои слова' },
+];
+
+export const DICTIONARY_LEVEL_FILTERS = [
+  { id: 'all', label: 'Все' },
+  { id: 'hsk1', label: 'HSK 1' },
+  { id: 'hsk2', label: 'HSK 2' },
+  { id: 'custom', label: 'Мои слова' },
 ];
 
 export function isCustomCard(card) {
@@ -31,9 +40,21 @@ export function isReinforcingCard(card) {
   return wordStatus(card) === 'reinforcing';
 }
 
-export function filterDictionaryCards(cards = [], filter = 'all', now = Date.now()) {
+export function cardHskLevel(card, dictionaryById = null) {
+  if (isCustomCard(card)) return 0;
+  const direct = Number(card?.hsk ?? card?.hskLevel);
+  if (direct === 1 || direct === 2) return direct;
+  const dictId = card?.dictId || card?.dict_id;
+  const word = dictId && dictionaryById?.get ? dictionaryById.get(dictId) : null;
+  const level = Number(word?.hsk);
+  return level === 2 ? 2 : 1;
+}
+
+export function filterDictionaryCards(cards = [], filter = 'all', now = Date.now(), dictionaryById = null) {
   return cards.filter((card) => {
     if (filter === 'new') return false;
+    if (filter === 'hsk1') return cardHskLevel(card, dictionaryById) === 1;
+    if (filter === 'hsk2') return cardHskLevel(card, dictionaryById) === 2;
     if (filter === 'learning') return isLearningCard(card);
     if (filter === 'reinforcing') return isReinforcingCard(card);
     if (filter === 'hard') return isHardCard(card, now) || Number(card.lapses) > 0;

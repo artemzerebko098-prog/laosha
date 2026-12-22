@@ -1,7 +1,9 @@
 import { LESSON_STEPS, QUIZ_LINKS } from './lesson-steps.js';
 import { extraLessons } from './lessons-extra.js';
+import { splitHsk1Lessons } from './lessons-split.js';
 import { hsk2Lessons } from './lessons-hsk2.js';
 import { buildExtraLessonSteps, extraQuizLinks } from './lesson-steps-extra.js';
+import { dialogueForLesson } from '../shared/dialogues.js';
 
 export const lessons = [
   {
@@ -178,11 +180,11 @@ export const lessons = [
   {
     id: 'numbers',
     number: 4,
-    title: 'Числа 1–99 и счётное слово 个',
+    title: 'Числа 1–99',
     kicker: 'Счёт',
     minutes: 9,
-    summary: 'Как считать предметы и почему между числом и существительным почти всегда стоит счётное слово.',
-    vocab: ['yi', 'er', 'liang', 'san', 'si', 'wu', 'liu', 'qi-num', 'ba', 'jiu', 'shi-ten', 'ling', 'ge', 'ren', 'you'],
+    summary: 'Как сложить китайские числа от одного до девяноста девяти.',
+    vocab: ['yi', 'er', 'san', 'si', 'wu', 'liu', 'qi-num', 'ba', 'jiu', 'shi-ten', 'ling'],
     sections: [
       { type: 'lead', text: 'Китайские числа складываются очень прозрачно. Если знаешь от одного до десяти, ты уже почти умеешь считать до девяноста девяти.' },
       { type: 'h', text: 'Шпаргалка от 1 до 10' },
@@ -197,29 +199,19 @@ export const lessons = [
         '21 — 二十一, 35 — 三十五.',
         '0 — 零. Оно нужно в датах и больших числах.',
       ] },
-      { type: 'callout', title: '二 и 两', text: '二 — это число «два» в счёте, датах и номерах. Перед счётным словом обычно говорят 两: 两个人, 两点. Запомни пару: 十二, но 两个人.' },
-      { type: 'h', text: 'Счётное слово 个' },
-      { type: 'formula', text: 'число + 个 + предмет' },
-      { type: 'p', text: 'По-китайски нельзя просто сказать «три человек». Нужна мера: 三个人. 个 — самое частое счётное слово. Если сомневаешься, на первых порах 个 почти всегда выручает.' },
-      { type: 'audio', items: [
-        { zh: '一个老师', py: 'yí ge lǎoshī', ru: 'один учитель' },
-        { zh: '两个人', py: 'liǎng ge rén', ru: 'два человека' },
-        { zh: '三个学生', py: 'sān ge xuéshēng', ru: 'три студента' },
-        { zh: '我有五个朋友。', py: 'Wǒ yǒu wǔ ge péngyou.', ru: 'У меня пять друзей.' },
-      ] },
-      { type: 'callout', title: 'Тон 一', text: '一 обычно yī. Перед четвёртым тоном оно становится yí: 一个 yí ge. Перед первым, вторым и третьим — yì: 一天 yì tiān. В словаре и примерах это уже учтено.' },
+      { type: 'callout', title: 'Тон 一', text: '一 обычно yī. Перед четвёртым тоном оно становится yí. Перед первым, вторым и третьим — yì: 一天 yì tiān. В следующем уроке это встретится в счёте предметов.' },
     ],
     sentences: [
-      { id: 'num-1', ru: 'Это один учитель.', tiles: [{ zh: '这', py: 'zhè' }, { zh: '是', py: 'shì' }, { zh: '一个', py: 'yí ge' }, { zh: '老师', py: 'lǎoshī' }], explain: 'Число, счётное слово, потом предмет. 一 перед четвёртым тоном звучит yí.' },
-      { id: 'num-2', ru: 'У меня два друга.', tiles: [{ zh: '我', py: 'wǒ' }, { zh: '有', py: 'yǒu' }, { zh: '两个', py: 'liǎng ge' }, { zh: '朋友', py: 'péngyou' }], explain: 'Перед 个 говорят 两, а не 二.' },
-      { id: 'num-3', ru: 'Там три студента.', tiles: [{ zh: '那', py: 'nà' }, { zh: '有', py: 'yǒu' }, { zh: '三个', py: 'sān ge' }, { zh: '学生', py: 'xuéshēng' }], explain: '学生 не получает отдельного окончания множественного числа.' },
-      { id: 'num-4', ru: 'У меня пять друзей.', tiles: [{ zh: '我', py: 'wǒ' }, { zh: '有', py: 'yǒu' }, { zh: '五个', py: 'wǔ ge' }, { zh: '朋友', py: 'péngyou' }], explain: '有 — «иметь». Дальше снова число + 个 + предмет.' },
+      { id: 'num-1', ru: 'Один, два, три.', tiles: [{ zh: '一', py: 'yī' }, { zh: '二', py: 'èr' }, { zh: '三', py: 'sān' }], explain: 'Счёт начинается с простых чисел: 一二三.' },
+      { id: 'num-2', ru: 'Двадцать один.', tiles: [{ zh: '二', py: 'èr' }, { zh: '十', py: 'shí' }, { zh: '一', py: 'yī' }], explain: 'Сначала десятки, потом единицы: 二十一.' },
+      { id: 'num-3', ru: 'Двенадцать — это не двадцать один.', tiles: [{ zh: '十', py: 'shí' }, { zh: '二', py: 'èr' }, { zh: '不', py: 'bù' }, { zh: '是', py: 'shì' }, { zh: '二十一', py: 'èrshíyī' }], explain: '十二 — 12, 二十一 — 21. Порядок меняет число.' },
+      { id: 'num-4', ru: 'Ноль нужен в больших числах.', tiles: [{ zh: '零', py: 'líng' }, { zh: '是', py: 'shì' }, { zh: '零', py: 'líng' }], explain: '零 — ноль. Он понадобится в датах и годах.' },
     ],
     quiz: [
-      { id: 'numbers-q1', q: 'Как сказать «два человека»?', options: ['两个人', '二个人', '两人个', '第二个'], correct: '两个人', explanation: 'Перед счётным словом говорят 两, а не 二: 两个人. 二 оставляют для счёта, дат и номеров.', audioSamples: ["两个人"] },
-      { id: 'numbers-q2', q: 'Зачем нужно 个?', options: ['это счётное слово между числом и предметом', 'это артикль как the', 'это окончание множественного числа', 'это вопросительная частица'], correct: 'это счётное слово между числом и предметом', explanation: '个 — счётное слово между числом и предметом: 三个人. По-китайски нельзя просто сказать «три человек».', audioSamples: ["三个人"] },
-      { id: 'numbers-q3', q: 'Как читается 一个?', options: ['yí ge', 'yī ge', 'yì ge', 'yí gè всегда без изменения'], correct: 'yí ge', explanation: '一 обычно yī, но перед четвёртым тоном становится yí: 一个 yí ge.', audioSamples: ["一个"] },
-      { id: 'numbers-q4', q: 'Как собрать число 21?', options: ['二十一', '十二', '一二', '二十两'], correct: '二十一', explanation: 'Сначала десятки, потом единицы: 二十一. 十二 — это 12, порядок здесь меняет число.', audioSamples: ["二十一"] },
+      { id: 'numbers-q1', q: 'Как собрать число 21?', options: ['二十一', '十二', '一二', '二十两'], correct: '二十一', explanation: 'Сначала десятки, потом единицы: 二十一. 十二 — это 12, порядок здесь меняет число.', audioSamples: ['二十一'] },
+      { id: 'numbers-q2', q: 'Как сказать 12?', options: ['十二', '二十一', '二十', '二'], correct: '十二', explanation: '12 — 十二: десять плюс два. 二十一 — уже 21.', audioSamples: ['十二'] },
+      { id: 'numbers-q3', q: 'Как сказать 30?', options: ['三十', '十三', '三三', '零十'], correct: '三十', explanation: 'Сначала число десятков, потом 十: 三十.', audioSamples: ['三十'] },
+      { id: 'numbers-q4', q: 'Зачем нужно 零?', options: ['это ноль для дат и больших чисел', 'это вопросительная частица', 'это счётное слово', 'это приветствие'], correct: 'это ноль для дат и больших чисел', explanation: '零 — ноль. Оно нужно в датах и больших числах.', audioSamples: ['零'] },
     ],
   },
   {
@@ -324,11 +316,11 @@ export const lessons = [
   {
     id: 'time',
     number: 7,
-    title: 'Время, дни и планы',
+    title: 'Дни и части суток',
     kicker: 'Когда',
-    minutes: 10,
-    summary: 'Слова времени и главное правило: в китайском «когда» стоит раньше действия.',
-    vocab: ['jintian', 'mingtian', 'zuotian', 'xianzai', 'dian', 'nian', 'yue', 'ri', 'xingqi', 'xingqiyi', 'shangwu', 'zhongwu', 'xiawu', 'wanshang', 'xuexi'],
+    minutes: 9,
+    summary: 'Слова дня и главное правило: в китайском «когда» стоит раньше действия.',
+    vocab: ['jintian', 'mingtian', 'zuotian', 'xianzai', 'shangwu', 'zhongwu', 'xiawu', 'wanshang', 'xuexi'],
     sections: [
       { type: 'lead', text: 'Время в китайском предложении не уезжает в конец, как часто бывает в русском. Сначала кто, потом когда, потом действие.' },
       { type: 'h', text: 'Шпаргалка времени' },
@@ -350,31 +342,19 @@ export const lessons = [
         { zh: '明天我去学校。', py: 'Míngtiān wǒ qù xuéxiào.', ru: 'Завтра я иду в школу.' },
       ] },
       { type: 'p', text: 'Время можно поставить и сразу после подлежащего, и в самом начале: 我现在喝茶 и 现在我喝茶 оба возможны. Нельзя только засунуть 现在 в самый конец, как русское «я пью чай сейчас».' },
-      { type: 'h', text: 'Часы, месяцы, дни' },
-      { type: 'list', items: [
-        'Час: число + 点. 三点 — три часа. Два часа — 两点, снова с 两.',
-        'Вопрос: 现在几点？ — который час?',
-        'Дата идёт от крупного к мелкому: 年 → 月 → 日. 二零二六年五月一日.',
-        'День недели: 星期 + число. 星期一 — понедельник. Воскресенье — 星期天 или 星期日.',
-      ] },
-      { type: 'callout', title: '月 уже знакомо', text: '月 — и луна, и месяц. 五月 — май, буквально «пятый месяц». 日 в дате — день месяца: 一日 — первое число.' },
-      { type: 'audio', items: [
-        { zh: '现在三点。', py: 'Xiànzài sān diǎn.', ru: 'Сейчас три часа.' },
-        { zh: '今天星期一。', py: 'Jīntiān xīngqīyī.', ru: 'Сегодня понедельник.' },
-      ] },
+      { type: 'callout', title: 'Дальше — часы', text: 'Часы, даты и дни недели будут в следующем коротком уроке. Сейчас важно запомнить слова дня и место времени в фразе.' },
     ],
     sentences: [
       { id: 'time-1', ru: 'Сегодня я учусь.', tiles: [{ zh: '今天', py: 'jīntiān' }, { zh: '我', py: 'wǒ' }, { zh: '学习', py: 'xuéxí' }], explain: 'Время может открывать предложение. Действие остаётся после него.' },
       { id: 'time-2', ru: 'Я сейчас пью чай.', tiles: [{ zh: '我', py: 'wǒ' }, { zh: '现在', py: 'xiànzài' }, { zh: '喝', py: 'hē' }, { zh: '茶', py: 'chá' }], explain: '现在 стоит перед глаголом, а не в конце.' },
-      { id: 'time-3', ru: 'Сейчас три часа.', tiles: [{ zh: '现在', py: 'xiànzài' }, { zh: '三', py: 'sān' }, { zh: '点', py: 'diǎn' }], explain: '点 — «час» на циферблате. Глагол 是 здесь не обязателен.' },
-      { id: 'time-4', ru: 'Сегодня понедельник, я учусь.', tiles: [{ zh: '今天', py: 'jīntiān' }, { zh: '星期一', py: 'xīngqīyī' }, { zh: '我', py: 'wǒ' }, { zh: '学习', py: 'xuéxí' }], explain: 'День недели может стоять без 是. Время открывает фразу, действие идёт следом.' },
-      { id: 'time-5', ru: 'Завтра я иду в школу.', tiles: [{ zh: '明天', py: 'míngtiān' }, { zh: '我', py: 'wǒ' }, { zh: '去', py: 'qù' }, { zh: '学校', py: 'xuéxiào' }], explain: '明天 задаёт план. 去 — «идти / ехать куда-то».' },
+      { id: 'time-3', ru: 'Утром я учусь.', tiles: [{ zh: '上午', py: 'shàngwǔ' }, { zh: '我', py: 'wǒ' }, { zh: '学习', py: 'xuéxí' }], explain: '上午 — до полудня. Время открывает фразу.' },
+      { id: 'time-4', ru: 'Вечером я дома.', tiles: [{ zh: '晚上', py: 'wǎnshang' }, { zh: '我', py: 'wǒ' }, { zh: '在', py: 'zài' }, { zh: '家', py: 'jiā' }], explain: '晚上 — вечер. 在家 уже знакомо как «дома».' },
     ],
     quiz: [
-      { id: 'time-q1', q: 'Где обычно стоит время?', options: ['перед действием', 'всегда в самом конце', 'только после 吗', 'вместо подлежащего'], correct: 'перед действием', explanation: 'Время ставят перед действием: 我现在喝茶. В самый конец, как русское «сейчас», его не уносят.', audioSamples: ["我现在喝茶"] },
-      { id: 'time-q2', q: 'Как сказать «вчера»?', options: ['昨天', '今天', '明天', '现在'], correct: '昨天', explanation: '昨天 — вчера, 今天 — сегодня, 明天 — завтра. 现在 значит «сейчас», это не день.', audioSamples: ["昨天"] },
-      { id: 'time-q3', q: 'В каком порядке пишут дату?', options: ['年 → 月 → 日', '日 → 月 → 年', '月 → 年 → 日', 'только число без месяца'], correct: '年 → 月 → 日', explanation: 'Дата идёт от крупного к мелкому: 年 → 月 → 日. Сначала год, потом месяц, потом день.', audioSamples: ["年","月","日"] },
-      { id: 'time-q4', q: 'Как спросить «который час»?', options: ['现在几点？', '你是谁？', '这个多少钱？', '你去哪儿？'], correct: '现在几点？', explanation: '现在几点？ — «который час?». 点 здесь «час» на циферблате.', audioSamples: ["现在几点"] },
+      { id: 'time-q1', q: 'Где обычно стоит время?', options: ['перед действием', 'всегда в самом конце', 'только после 吗', 'вместо подлежащего'], correct: 'перед действием', explanation: 'Время ставят перед действием: 我现在喝茶. В самый конец, как русское «сейчас», его не уносят.', audioSamples: ['我现在喝茶'] },
+      { id: 'time-q2', q: 'Как сказать «вчера»?', options: ['昨天', '今天', '明天', '现在'], correct: '昨天', explanation: '昨天 — вчера, 今天 — сегодня, 明天 — завтра. 现在 значит «сейчас», это не день.', audioSamples: ['昨天'] },
+      { id: 'time-q3', q: 'Что значит 晚上?', options: ['вечер', 'утро', 'полдень', 'сейчас'], correct: 'вечер', explanation: '晚上 — вечер. 上午 — до полудня, 中午 — полдень.', audioSamples: ['晚上'] },
+      { id: 'time-q4', q: 'Как сказать «сегодня я учусь»?', options: ['今天我学习', '我学习今天吗', '学习今天我', '今天吗学习'], correct: '今天我学习', explanation: '今天 может открывать фразу, действие идёт следом: 今天我学习.', audioSamples: ['今天我学习'] },
     ],
   },
   {
@@ -432,20 +412,90 @@ export const lessons = [
       { id: 'questions-q4', q: 'Как спросить «как тебя зовут»?', options: ['你叫什么？', '你是学生吗？', '现在几点？', '你去哪儿？'], correct: '你叫什么？', explanation: '你叫什么？ — «называешься как». 叫什么 стоит на месте имени, порядок слов не переворачивают.', audioSamples: ["你叫什么"] },
     ],
   },
+  ...splitHsk1Lessons,
   ...extraLessons,
   ...hsk2Lessons,
 ];
 
+const COURSE_ORDER = [
+  'tones', 'greetings', 'pronouns', 'numbers', 'counting', 'family', 'food', 'time', 'clock', 'questions',
+  'places', 'directions', 'actions', 'routine', 'describe', 'things', 'aboutme', 'weather', 'transport',
+  'compare', 'experience', 'result', 'because', 'progressive', 'travel', 'transit', 'workstudy', 'classroom',
+  'shopping', 'colors', 'health', 'morning', 'relatives', 'meeting', 'hobbies', 'weekend', 'kitchen', 'daily',
+];
+lessons.sort((a, b) => COURSE_ORDER.indexOf(a.id) - COURSE_ORDER.indexOf(b.id));
+
+const SHORT_TITLES = {
+  tones: 'Пять тонов',
+  greetings: 'Первые фразы',
+  pronouns: 'Кто я и кто ты?',
+  numbers: 'Учимся считать',
+  counting: 'Считаем предметы',
+  family: 'Моя семья',
+  food: 'Чай и рис',
+  time: 'Мой день',
+  clock: 'Который час?',
+  questions: 'Как спросить?',
+  places: 'Где это?',
+  directions: 'Куда идём?',
+  actions: 'Смотрим и слушаем',
+  routine: 'Дела дня',
+  describe: 'Описываем мир',
+  things: 'Вещи вокруг',
+  aboutme: 'Рассказываем о себе',
+  weather: 'Какая погода?',
+  transport: 'Едем по городу',
+  compare: 'Кто выше?',
+  experience: 'Я бывал там',
+  result: 'Довести до конца',
+  because: 'Потому что',
+  progressive: 'Прямо сейчас',
+  travel: 'Билет и вокзал',
+  transit: 'Как пройти?',
+  workstudy: 'Работа и время',
+  classroom: 'Урок и экзамен',
+  shopping: 'Сколько стоит?',
+  colors: 'Цвет и вещи',
+  health: 'Самочувствие',
+  morning: 'Обычное утро',
+  relatives: 'Семья и родные',
+  meeting: 'Знакомство',
+  hobbies: 'Спорт и песни',
+  weekend: 'Выходные',
+  kitchen: 'Еда на столе',
+  daily: 'Погода и быт',
+};
+
 for (const lesson of lessons) {
   lesson.hskLevel = lesson.hskLevel === 2 ? 2 : 1;
+  lesson.shortTitle = lesson.shortTitle || SHORT_TITLES[lesson.id] || lesson.title;
+  const generated = extraLessons.concat(splitHsk1Lessons, hsk2Lessons).some((item) => item.id === lesson.id);
+  lesson.steps = LESSON_STEPS[lesson.id] || (generated ? buildExtraLessonSteps(lesson) : []);
+  const dialogue = dialogueForLesson(lesson.id);
+  if (dialogue && !lesson.steps.some((step) => step.kind === 'dialogue')) {
+    const vocabAt = lesson.steps.findIndex((step) => step.kind === 'vocab');
+    const dialogueStep = {
+      id: `${lesson.id}-dialogue`,
+      kind: 'dialogue',
+      kicker: 'живая ситуация',
+      title: dialogue.title,
+      dialogueId: dialogue.id,
+    };
+    if (vocabAt >= 0) lesson.steps.splice(vocabAt, 0, dialogueStep);
+    else lesson.steps.push(dialogueStep);
+  }
   const extraLinks = extraQuizLinks(lesson);
-  lesson.steps = LESSON_STEPS[lesson.id] || (extraLessons.concat(hsk2Lessons).some((item) => item.id === lesson.id) ? buildExtraLessonSteps(lesson) : []);
   lesson.vocabPageSize = lesson.id === 'tones' || lesson.id === 'greetings' ? 3 : 4;
   lesson.quiz = (lesson.quiz || []).map((question) => ({
     ...question,
     ...(QUIZ_LINKS[question.id] || extraLinks[question.id] || {}),
   }));
 }
+
+lessons.forEach((lesson, index) => {
+  const sameLevel = lessons.filter((item) => item.hskLevel === lesson.hskLevel);
+  lesson.number = sameLevel.findIndex((item) => item.id === lesson.id) + 1;
+});
 
 export const lessonsById = new Map(lessons.map((lesson) => [lesson.id, lesson]));
 

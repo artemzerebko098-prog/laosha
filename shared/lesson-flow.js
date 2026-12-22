@@ -1,17 +1,18 @@
 export const LESSON_CHAPTERS = [
   { id: 'first-steps', title: 'Первые шаги', lessonIds: ['tones', 'greetings'] },
-  { id: 'intro', title: 'Знакомство', lessonIds: ['pronouns', 'numbers'] },
+  { id: 'intro', title: 'Знакомство', lessonIds: ['pronouns', 'numbers', 'counting'] },
   { id: 'everyday', title: 'Каждый день', lessonIds: ['family', 'food'] },
-  { id: 'city', title: 'В городе', lessonIds: ['time', 'questions'] },
-  { id: 'places', title: 'Место и дела', lessonIds: ['places', 'actions'] },
-  { id: 'about', title: 'О себе', lessonIds: ['describe', 'life'] },
+  { id: 'city', title: 'В городе', lessonIds: ['time', 'clock', 'questions'] },
+  { id: 'places', title: 'Место и дела', lessonIds: ['places', 'directions', 'actions', 'routine'] },
+  { id: 'about', title: 'О себе', lessonIds: ['describe', 'things', 'aboutme', 'weather', 'transport'] },
 ];
 
 export const LESSON_CHAPTERS_HSK2 = [
   { id: 'hsk2-grammar', title: 'Новая грамматика', lessonIds: ['compare', 'experience', 'result'] },
   { id: 'hsk2-links', title: 'Связки и момент речи', lessonIds: ['because', 'progressive'] },
-  { id: 'hsk2-life', title: 'Город и дела', lessonIds: ['travel', 'workstudy', 'shopping'] },
-  { id: 'hsk2-day', title: 'День и отдых', lessonIds: ['health', 'leisure'] },
+  { id: 'hsk2-travel', title: 'Путешествия', lessonIds: ['travel', 'transit'] },
+  { id: 'hsk2-life', title: 'Город и дела', lessonIds: ['workstudy', 'classroom', 'shopping', 'colors'] },
+  { id: 'hsk2-day', title: 'День и отдых', lessonIds: ['health', 'morning', 'relatives', 'meeting', 'hobbies', 'weekend', 'kitchen', 'daily'] },
 ];
 
 export function chaptersForLevel(level = 1) {
@@ -30,7 +31,8 @@ export const ERROR_KIND_LABELS = {
 };
 
 export function chapterForLesson(lessonId) {
-  return LESSON_CHAPTERS.find((chapter) => chapter.lessonIds.includes(lessonId)) || LESSON_CHAPTERS[0];
+  return [...LESSON_CHAPTERS, ...LESSON_CHAPTERS_HSK2].find((chapter) => chapter.lessonIds.includes(lessonId))
+    || LESSON_CHAPTERS[0];
 }
 
 export function groupLessonsByChapter(lessons = [], level = null) {
@@ -85,6 +87,11 @@ export function vocabPageSize(lesson = {}) {
   if (lesson.vocabPageSize) return lesson.vocabPageSize;
   if (lesson.id === 'tones' || lesson.id === 'greetings') return 3;
   return 4;
+}
+
+export function lessonMinutesLabel(lesson = {}) {
+  const minutes = Number(lesson.minutes) || 8;
+  return `${minutes} мин`;
 }
 
 export function vocabPages(words = [], size = 4) {
@@ -153,6 +160,49 @@ export function auditQuizSteps(lessons = []) {
       }
       if (question.taughtInStep === 'cheat' || question.taughtInStep === 'cheat-sheet') {
         problems.push(`${lesson.id}:${question.id} is tied to the cheat sheet`);
+      }
+    }
+  }
+  return problems;
+}
+
+function stepBlob(step = {}) {
+  return [
+    step.title,
+    ...(step.paragraphs || []),
+    ...(step.items || []).map((item) => `${item.zh || ''} ${item.ru || ''} ${item.py || ''}`),
+    ...(step.samples || []).map((item) => `${item.zh || ''} ${item.ru || ''} ${item.py || ''}`),
+    ...(step.page || []).map((item) => `${item.hanzi || ''} ${item.ru || ''}`),
+  ].join(' ');
+}
+
+export function auditLessonAlignment(lessons = []) {
+  const problems = [...auditQuizSteps(lessons)];
+  for (const lesson of lessons) {
+    const steps = buildLessonSteps({
+      ...lesson,
+      vocabWords: lesson.vocabWords || [],
+    });
+    for (const step of steps) {
+      if (step.kicker === 'как это работает') {
+        const title = String(step.title || '').trim();
+        const body = stepBlob(step);
+        if (!title) problems.push(`${lesson.id}:${step.id} empty how-it-works title`);
+        const titleBits = title.split(/[^\p{L}\p{N}]+/u).filter((item) => item.length >= 2);
+        const hit = titleBits.some((bit) => body.includes(bit)) || /[\u4e00-\u9fff]/.test(title);
+        if (!hit) problems.push(`${lesson.id}:${step.id} title «${title}» is not reflected in the step text`);
+      }
+    }
+    for (const question of lesson.quiz || []) {
+      const step = steps.find((item) => item.id === question.taughtInStep || item.baseId === question.taughtInStep);
+      if (!step) continue;
+      const taught = `${stepBlob(step)} ${lesson.summary || ''} ${lesson.title || ''}`;
+      const keys = [question.correct, ...(question.audioSamples || [])]
+        .map((item) => String(item || '').trim())
+        .filter((item) => item.length >= 1);
+      const mentioned = keys.some((key) => taught.includes(key) || String(question.explanation || '').includes(key));
+      if (!mentioned && keys.length) {
+        problems.push(`${lesson.id}:${question.id} answer is not grounded in taught step ${question.taughtInStep}`);
       }
     }
   }

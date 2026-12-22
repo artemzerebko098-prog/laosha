@@ -7,6 +7,14 @@ import { dictionary, dictionaryById, STARTER_IDS } from '../data/dictionary.js';
 import { lessons, lessonsById } from '../data/lessons.js';
 import { HSK1_OFFICIAL, HSK2_OFFICIAL } from '../data/hsk-official.js';
 import { lessonsForLevel, parseHskQuery, wordsForLevel } from '../shared/hsk.js';
+import { expandLegacyLessonId, migrateProgressRows, nextCourseLesson } from '../shared/course.js';
+import {
+  checkpointById,
+  levelTestByLevel,
+  PLACEMENT_QUESTIONS,
+  recommendPlacement,
+  scoreAssessment,
+} from '../shared/assessments.js';
 import { suggestWords, numberedToMarked } from '../shared/pinyin.js';
 import { schedule, RATINGS } from '../shared/srs.js';
 import { readClientClock, startOfLocalDayIso } from '../shared/clock.js';
@@ -136,6 +144,7 @@ function publicCard(row) {
   return {
     id: row.id,
     dictId: row.dict_id,
+    hsk: dictionaryById.get(row.dict_id)?.hsk || null,
     hanzi: row.hanzi,
     pinyin: row.pinyin,
     translation: row.translation,
@@ -409,10 +418,36 @@ export async function createApp({
     return publicDaily(await db.get('SELECT * FROM daily_progress WHERE user_id = ? AND day = ?', [userId, day]));
   }
 
+  async function persistMigratedProgress(userId) {
+    const rows = await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]);
+    const migrated = migrateProgressRows(rows);
+    const known = new Set(rows.map((row) => row.lesson_id));
+    for (const row of migrated) {
+      if (known.has(row.lesson_id)) continue;
+      await db.run(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed, completed_at, quiz_score, quiz_total, opened, theory_done, opened_at, step_index)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          row.lesson_id,
+          Number(row.completed) ? 1 : 0,
+          row.completed_at || null,
+          row.quiz_score ?? null,
+          row.quiz_total ?? null,
+          Number(row.opened) || Number(row.completed) ? 1 : 0,
+          Number(row.theory_done) || Number(row.completed) ? 1 : 0,
+          row.opened_at || null,
+          Number(row.step_index) || 0,
+        ],
+      );
+    }
+    return migrated;
+  }
+
   async function unlockSeals(userId, clock) {
     const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
     const cards = await db.all('SELECT * FROM cards WHERE user_id = ?', [userId]);
-    const progress = await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]);
+    const progress = migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]));
     const completed = progress.filter((row) => row.completed);
     const lesson1 = progress.find((row) => row.lesson_id === 'tones');
     const dailyRows = await db.all('SELECT * FROM daily_progress WHERE user_id = ?', [userId]);
@@ -570,7 +605,7 @@ export async function createApp({
       'SELECT COUNT(*) AS n FROM reviews WHERE user_id = ? AND reviewed_at >= ?',
       [userId, startIso],
     );
-    const completed = (await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
+    const completed = migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
       .filter((row) => row.completed).length;
     const fresh = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
     const shown = displayStreak({
@@ -591,6 +626,12 @@ export async function createApp({
       reviewsToday: Number(reviewsTodayRow?.n) || 0,
       lessonsCompleted: completed,
       lessonsTotal: lessons.length,
+      hsk1Completed: migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
+        .filter((row) => row.completed && lessonsForLevel(lessons, 1).some((lesson) => lesson.id === row.lesson_id)).length,
+      hsk2Completed: migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
+        .filter((row) => row.completed && lessonsForLevel(lessons, 2).some((lesson) => lesson.id === row.lesson_id)).length,
+      hsk1Total: lessonsForLevel(lessons, 1).length,
+      hsk2Total: lessonsForLevel(lessons, 2).length,
       streak: shown.streak,
       streakActive: shown.active,
       streakProtected: shown.protected,
@@ -685,7 +726,7 @@ export async function createApp({
 
     if (method === 'GET' && pathname === '/api/lessons') {
       const user = await authUser(req);
-      const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
+      const progress = user ? await persistMigratedProgress(user.id) : [];
       const byId = new Map(progress.map((row) => [row.lesson_id, row]));
       const hsk = parseHskQuery(url.searchParams.get('hsk'));
       const source = hsk ? lessonsForLevel(lessons, hsk) : lessons;
@@ -699,6 +740,7 @@ export async function createApp({
             number: lesson.number,
             hskLevel: lesson.hskLevel || 1,
             title: lesson.title,
+            shortTitle: lesson.shortTitle || lesson.title,
             kicker: lesson.kicker,
             minutes: lesson.minutes,
             summary: lesson.summary,
@@ -725,7 +767,7 @@ export async function createApp({
 
     const lessonMatch = pathname.match(/^\/api\/lessons\/([a-z0-9-]+)$/);
     if (method === 'GET' && lessonMatch) {
-      const lesson = lessonsById.get(lessonMatch[1]);
+      const lesson = lessonsById.get(lessonMatch[1]) || lessonsById.get(expandLegacyLessonId(lessonMatch[1])[0]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const user = await authUser(req);
       if (user) {
@@ -738,8 +780,10 @@ export async function createApp({
           [user.id, lesson.id, nowIso()],
         );
       }
+      const migrated = user ? await persistMigratedProgress(user.id) : [];
       const row = user
-        ? await db.get('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?', [user.id, lesson.id])
+        ? (migrated.find((item) => item.lesson_id === lesson.id)
+          || await db.get('SELECT * FROM lesson_progress WHERE user_id = ? AND lesson_id = ?', [user.id, lesson.id]))
         : null;
       const completed = Boolean(row?.completed);
       return send(res, 200, {
@@ -908,20 +952,17 @@ export async function createApp({
       const user = await requireUser(req, res);
       if (!user) return;
       const stats = await statsFor(user.id, clock);
-      const nextLesson = lessons.find((lesson) => {
-        const done = stats.lessonsCompleted;
-        return lesson.number === done + 1;
-      }) || lessons.find((lesson) => lesson.number === 1);
-      const progress = await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]);
+      const progress = migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]));
       const done = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
-      const recommended = lessons.find((lesson) => !done.has(lesson.id)) || lessons[lessons.length - 1];
+      const recommended = nextCourseLesson(lessons.map((lesson) => ({ ...lesson, completed: done.has(lesson.id) }))) || lessons[lessons.length - 1];
       return send(res, 200, {
         stats,
         nextLesson: recommended ? {
           id: recommended.id,
           number: recommended.number,
           title: recommended.title,
-        } : nextLesson,
+          minutes: recommended.minutes,
+        } : null,
         seals: SEALS.map((seal) => ({ ...seal, unlocked: stats.seals.includes(seal.id) })),
       });
     }
@@ -1094,7 +1135,7 @@ export async function createApp({
     if (progressMatch && method === 'POST') {
       const user = await requireUser(req, res);
       if (!user) return;
-      const lesson = lessonsById.get(progressMatch[1]);
+      const lesson = lessonsById.get(progressMatch[1]) || lessonsById.get(expandLegacyLessonId(progressMatch[1])[0]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const body = await readBody(req);
       const opened = body.opened !== false;
@@ -1117,7 +1158,7 @@ export async function createApp({
     if (completeMatch && method === 'POST') {
       const user = await requireUser(req, res);
       if (!user) return;
-      const lesson = lessonsById.get(completeMatch[1]);
+      const lesson = lessonsById.get(completeMatch[1]) || lessonsById.get(expandLegacyLessonId(completeMatch[1])[0]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const body = await readBody(req);
       const completed = body.completed !== false;
@@ -1140,7 +1181,7 @@ export async function createApp({
     if (quizMatch && method === 'POST') {
       const user = await requireUser(req, res);
       if (!user) return;
-      const lesson = lessonsById.get(quizMatch[1]);
+      const lesson = lessonsById.get(quizMatch[1]) || lessonsById.get(expandLegacyLessonId(quizMatch[1])[0]);
       if (!lesson) return send(res, 404, { error: 'Урок не найден' });
       const body = await readBody(req);
       const questions = lesson.quiz || [];
@@ -1386,22 +1427,26 @@ export async function createApp({
 
     if (method === 'GET' && pathname === '/api/sentences') {
       const user = await authUser(req);
-      const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
+      const progress = user ? migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id])) : [];
       const completed = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
       const hsk = parseHskQuery(url.searchParams.get('hsk'));
       const source = hsk ? lessonsForLevel(lessons, hsk) : lessons;
-      const highest = source.reduce((max, lesson) => (completed.has(lesson.id) ? Math.max(max, lesson.number) : max), 0);
-      const openThrough = Math.max(1, highest || 1);
+      const openIds = new Set();
+      let unlockNext = true;
+      for (const lesson of lessons) {
+        if (unlockNext || completed.has(lesson.id) || lesson.id === 'tones') openIds.add(lesson.id);
+        unlockNext = completed.has(lesson.id);
+      }
       return send(res, 200, {
         hsk: hsk || null,
-        openThrough,
+        openThrough: openIds.size,
         completed: [...completed],
         lessons: source.map((lesson) => ({
           id: lesson.id,
           number: lesson.number,
           hskLevel: lesson.hskLevel || 1,
           title: lesson.title,
-          available: lesson.number <= openThrough + 1 || completed.has(lesson.id) || lesson.number === 1,
+          available: openIds.has(lesson.id) || completed.has(lesson.id),
           sentences: lesson.sentences.map((sentence) => ({
             ...sentence,
             lessonId: lesson.id,
@@ -1410,6 +1455,71 @@ export async function createApp({
           })),
         })),
       });
+    }
+
+    if (method === 'GET' && pathname === '/api/assessments') {
+      return send(res, 200, {
+        placement: PLACEMENT_QUESTIONS,
+        checkpoints: true,
+        levels: [1, 2],
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/placement') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const result = scoreAssessment(PLACEMENT_QUESTIONS, body.answers || []);
+      const recommendation = recommendPlacement(result);
+      let prefs = {};
+      try { prefs = JSON.parse(user.prefs || '{}'); } catch { prefs = {}; }
+      prefs = saveOnboardingPrefs(prefs, {
+        chineseLevel: 'placement',
+        placementDone: true,
+        placementLessonId: recommendation.lessonId,
+        placementLevel: recommendation.level,
+      });
+      prefs.hskLevel = recommendation.level;
+      await db.run('UPDATE users SET prefs = ? WHERE id = ?', [JSON.stringify(prefs), user.id]);
+      return send(res, 200, { result, recommendation, user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])) });
+    }
+
+    const checkpointMatch = pathname.match(/^\/api\/checkpoints\/([a-z0-9-]+)$/);
+    if (checkpointMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const checkpoint = checkpointById(checkpointMatch[1]);
+      if (!checkpoint) return send(res, 404, { error: 'Контрольная не найдена' });
+      const body = await readBody(req);
+      const result = scoreAssessment(checkpoint.questions, body.answers || []);
+      let prefs = {};
+      try { prefs = JSON.parse(user.prefs || '{}'); } catch { prefs = {}; }
+      prefs.checkpoints = { ...(prefs.checkpoints || {}), [checkpoint.id]: result.passed };
+      await db.run('UPDATE users SET prefs = ? WHERE id = ?', [JSON.stringify(prefs), user.id]);
+      if (result.passed) {
+        const sealId = checkpoint.badge.id;
+        const existing = await db.get('SELECT * FROM seals WHERE user_id = ? AND seal_id = ?', [user.id, sealId]);
+        if (!existing) await db.run('INSERT INTO seals (user_id, seal_id, unlocked_at) VALUES (?, ?, ?)', [user.id, sealId, nowIso()]);
+      }
+      return send(res, 200, { result, checkpoint: { id: checkpoint.id, title: checkpoint.title, badge: checkpoint.badge } });
+    }
+
+    const levelMatch = pathname.match(/^\/api\/level-test\/([12])$/);
+    if (levelMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const test = levelTestByLevel(levelMatch[1]);
+      const body = await readBody(req);
+      const result = scoreAssessment(test.questions, body.answers || []);
+      let prefs = {};
+      try { prefs = JSON.parse(user.prefs || '{}'); } catch { prefs = {}; }
+      prefs.levelTests = { ...(prefs.levelTests || {}), [test.level]: result };
+      await db.run('UPDATE users SET prefs = ? WHERE id = ?', [JSON.stringify(prefs), user.id]);
+      return send(res, 200, { result, test: { id: test.id, title: test.title, level: test.level } });
+    }
+
+    if (method === 'GET' && pathname === '/api/level-test/placement') {
+      return send(res, 200, { questions: PLACEMENT_QUESTIONS });
     }
 
     return send(res, 404, { error: 'Нет такого запроса' });

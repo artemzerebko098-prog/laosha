@@ -3,7 +3,20 @@ export const LESSON_CHAPTERS = [
   { id: 'intro', title: 'Знакомство', lessonIds: ['pronouns', 'numbers'] },
   { id: 'everyday', title: 'Каждый день', lessonIds: ['family', 'food'] },
   { id: 'city', title: 'В городе', lessonIds: ['time', 'questions'] },
+  { id: 'places', title: 'Место и дела', lessonIds: ['places', 'actions'] },
+  { id: 'about', title: 'О себе', lessonIds: ['describe', 'life'] },
 ];
+
+export const LESSON_CHAPTERS_HSK2 = [
+  { id: 'hsk2-grammar', title: 'Новая грамматика', lessonIds: ['compare', 'experience', 'result'] },
+  { id: 'hsk2-links', title: 'Связки и момент речи', lessonIds: ['because', 'progressive'] },
+  { id: 'hsk2-life', title: 'Город и дела', lessonIds: ['travel', 'workstudy', 'shopping'] },
+  { id: 'hsk2-day', title: 'День и отдых', lessonIds: ['health', 'leisure'] },
+];
+
+export function chaptersForLevel(level = 1) {
+  return Number(level) === 2 ? LESSON_CHAPTERS_HSK2 : LESSON_CHAPTERS;
+}
 
 export const LESSON_STAGES = ['intro', 'listen', 'check', 'vocab', 'quiz', 'complete'];
 
@@ -20,8 +33,11 @@ export function chapterForLesson(lessonId) {
   return LESSON_CHAPTERS.find((chapter) => chapter.lessonIds.includes(lessonId)) || LESSON_CHAPTERS[0];
 }
 
-export function groupLessonsByChapter(lessons = []) {
-  return LESSON_CHAPTERS.map((chapter) => ({
+export function groupLessonsByChapter(lessons = [], level = null) {
+  const chapters = level == null
+    ? [...LESSON_CHAPTERS, ...LESSON_CHAPTERS_HSK2]
+    : chaptersForLevel(level);
+  return chapters.map((chapter) => ({
     ...chapter,
     lessons: chapter.lessonIds
       .map((id) => lessons.find((lesson) => lesson.id === id))

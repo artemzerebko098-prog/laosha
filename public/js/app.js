@@ -41,6 +41,15 @@ import {
   PRACTICE_SCOPES,
   todayPrimaryAction,
 } from '/shared/study.js';
+import {
+  cardsForLevel,
+  hskComingSoonCopy,
+  HSK_LEVELS,
+  HSK_STORAGE_KEY,
+  lessonsForLevel,
+  normalizeHskLevel,
+  wordsForLevel,
+} from '/shared/hsk.js';
 import { primeVoices, speak, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, mascotImg, praise } from './mascot.js';
 import { icon } from './icons.js';
@@ -71,8 +80,12 @@ const state = {
   token: localStorage.getItem('laosha.token') || '',
   user: null,
   cards: [],
+  allCards: [],
   lessons: [],
+  allLessons: [],
   dictionary: [],
+  allDictionary: [],
+  hskLevel: normalizeHskLevel(localStorage.getItem(HSK_STORAGE_KEY) || 1),
   stats: null,
   errors: [],
   seals: [],
@@ -238,9 +251,12 @@ async function refreshAll() {
   state.user = me.user;
   state.stats = me.stats;
   state.verification = me.telegramVerification;
+  state.allCards = cards.cards;
   state.cards = cards.cards;
-  state.lessons = lessons.lessons;
-  state.dictionary = dictionary.words;
+  state.allLessons = lessons.lessons;
+  state.allDictionary = dictionary.words;
+  if (me.user.prefs?.hskLevel) state.hskLevel = normalizeHskLevel(me.user.prefs.hskLevel);
+  applyHskLevel(state.hskLevel, { persist: false });
   state.errors = errors.errors || [];
   state.seals = me.stats?.seals || [];
   if (me.user.prefs?.front) state.front = me.user.prefs.front;
@@ -296,7 +312,7 @@ async function reportError(item, source) {
         },
       },
     });
-    if (data.cards) state.cards = data.cards;
+    if (data.cards) rememberCards(data.cards);
     if (data.stats) state.stats = data.stats;
     const errors = await api('/api/errors');
     state.errors = errors.errors || [];
@@ -370,6 +386,58 @@ function frontToggle() {
       <button type="button" data-front="both" class="${state.front === 'both' ? 'on' : ''}">Иероглиф + пиньинь</button>
       <button type="button" data-front="hanzi" class="${state.front === 'hanzi' ? 'on' : ''}">Только иероглиф</button>
     </div>`;
+}
+
+function rememberCards(cards) {
+  state.allCards = cards || [];
+  const readyLevel = state.hskLevel === 3 ? 2 : state.hskLevel;
+  state.cards = cardsForLevel(state.allCards, state.allDictionary || [], readyLevel);
+}
+
+function applyHskLevel(level, { persist = true } = {}) {
+  state.hskLevel = normalizeHskLevel(level);
+  localStorage.setItem(HSK_STORAGE_KEY, String(state.hskLevel));
+  const readyLevel = state.hskLevel === 3 ? 2 : state.hskLevel;
+  state.lessons = lessonsForLevel(state.allLessons || [], readyLevel);
+  state.dictionary = wordsForLevel(state.allDictionary || [], readyLevel);
+  state.cards = cardsForLevel(state.allCards || state.cards || [], state.allDictionary || [], readyLevel);
+  state.sentences = null;
+  if (persist) {
+    api('/api/me', { method: 'PATCH', body: { prefs: { hskLevel: state.hskLevel } } }).catch(() => {});
+  }
+}
+
+function hskSwitcher() {
+  return `
+    <div class="hsk-switch" role="tablist" aria-label="Уровень HSK">
+      ${HSK_LEVELS.map((item) => `
+        <button class="hsk-tab ${state.hskLevel === item.id ? 'on' : ''} ${item.ready ? '' : 'soon'}" type="button" role="tab" aria-selected="${state.hskLevel === item.id}" data-hsk-level="${item.id}">
+          ${esc(item.label)}${item.ready ? '' : '<small>Скоро</small>'}
+        </button>`).join('')}
+    </div>`;
+}
+
+function hskComingSoon() {
+  const copy = hskComingSoonCopy();
+  return `
+    ${hskSwitcher()}
+    <section class="hero-card hsk-soon">
+      ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
+      <div class="hero-copy">
+        <p class="eyebrow">HSK 3</p>
+        <h2>${esc(copy.title)}</h2>
+        <p class="lede">${esc(copy.text)}</p>
+        <button class="primary" type="button" data-hsk-level="2">${esc(copy.action)}</button>
+      </div>
+    </section>`;
+}
+
+function withHskChrome(html) {
+  if (state.hskLevel === 3 && !['profile', 'faq'].includes(state.view)) return hskComingSoon();
+  if (['catcher', 'lanterns', 'mahjong', 'write', 'review', 'quiz', 'builder', 'lesson', 'lessonQuiz'].includes(state.view)) {
+    return html;
+  }
+  return `${hskSwitcher()}${html}`;
 }
 
 function nextLesson() {
@@ -505,6 +573,7 @@ function routeButtons(route) {
 }
 
 function renderToday() {
+  if (state.hskLevel === 3) return hskComingSoon();
   const model = todayModel();
   const stats = state.stats || {};
   if (model.stateId === 1) {
@@ -870,14 +939,16 @@ function renderWords() {
 }
 
 function renderLessons() {
+  if (state.hskLevel === 3) return hskComingSoon();
   const done = state.lessons.filter((lesson) => lesson.completed).length;
   const current = nextLesson();
-  const chapters = groupLessonsByChapter(state.lessons);
+  const chapters = groupLessonsByChapter(state.lessons, state.hskLevel === 3 ? 2 : state.hskLevel);
+  const chapterCount = chapters.length;
   return `
     <section class="route-head">
-      <p class="eyebrow">уроки</p>
+      <p class="eyebrow">уроки · HSK ${state.hskLevel}</p>
       <h2>Маршрут курса</h2>
-      <p class="lede">Четыре главы. Пройдено ${done} из ${state.lessons.length}.</p>
+      <p class="lede">${chapterCount} ${plural(chapterCount, 'глава', 'главы', 'глав')}. Пройдено ${done} из ${state.lessons.length}.</p>
     </section>
     ${chapters.map((chapter) => `
       <section class="chapter-block">
@@ -1149,7 +1220,7 @@ function renderProfile() {
         ${mascotImg('tea', 'greet-avatar', 'Лаоша')}
         <div>
           <h2>${esc(profileDisplayName(guest))}</h2>
-          <p class="lede">Уровень: ${stats.lessonsCompleted || 0} ${plural(stats.lessonsCompleted || 0, 'урок', 'урока', 'уроков')} из ${stats.lessonsTotal || 8} · вход: ${esc(signIn)}</p>
+          <p class="lede">HSK ${state.hskLevel === 3 ? '3 · скоро' : state.hskLevel}: ${state.lessons.filter((lesson) => lesson.completed).length} ${plural(state.lessons.filter((lesson) => lesson.completed).length, 'урок', 'урока', 'уроков')} из ${state.lessons.length || 0} · вход: ${esc(signIn)}</p>
           <p class="status-pill ${guest ? 'guest' : 'synced'}">${guest ? 'Гость' : 'Синхронизировано'}</p>
         </div>
       </div>
@@ -1436,7 +1507,7 @@ function render() {
     profile: renderProfile,
     faq: renderFaq,
   };
-  view.innerHTML = (map[state.view] || renderToday)();
+  view.innerHTML = withHskChrome((map[state.view] || renderToday)());
   document.body.classList.toggle('has-inline-mascot', Boolean(view.querySelector('.hero-avatar, .mascot-figure, .station-mascot, .greet-avatar')));
   updateBadge();
   if (state.view === 'words') bindWords();
@@ -1590,8 +1661,8 @@ function startWrite(level, onlyHanzi) {
     ? [{ hanzi: onlyHanzi, pinyin: '', translation: '', chars: [...onlyHanzi] }]
     : scopedCards();
   const items = onlyHanzi
-    ? practiceItems(source, state.dictionary, { fallback: false })
-    : practiceItems(source, state.dictionary, poolOptions()).slice(0, 16);
+    ? practiceItems(source, state.dictionary, { fallback: false, hskLevel: state.hskLevel === 3 ? 2 : state.hskLevel })
+    : practiceItems(source, state.dictionary, { ...poolOptions(), hskLevel: state.hskLevel === 3 ? 2 : state.hskLevel }).slice(0, 16);
   state.write = {
     items,
     index: 0,
@@ -1617,6 +1688,7 @@ function gamePoolOptions() {
     hearts: mode.hearts,
     speed: mode.speed,
     duration: mode.duration,
+    hskLevel: state.hskLevel === 3 ? 2 : state.hskLevel,
   };
 }
 
@@ -1624,6 +1696,7 @@ function gameCards() {
   return cardsForGameSource(state.cards, state.dictionary, {
     source: state.gameSetup.source,
     lessons: state.lessons,
+    hskLevel: state.hskLevel === 3 ? 2 : state.hskLevel,
   });
 }
 
@@ -1776,6 +1849,9 @@ function notesSheet(card) {
 }
 
 function replaceCard(card) {
+  const allIndex = (state.allCards || []).findIndex((item) => item.id === card.id);
+  if (allIndex >= 0) state.allCards[allIndex] = card;
+  else state.allCards = [card, ...(state.allCards || [])];
   const index = state.cards.findIndex((item) => item.id === card.id);
   if (index >= 0) state.cards[index] = card;
   else state.cards.unshift(card);
@@ -1938,7 +2014,7 @@ function wordSheet(card = null) {
           ? await api(`/api/cards/${card.id}`, { method: 'PATCH', body: payload })
           : await api('/api/cards', { method: 'POST', body: payload });
         replaceCard(data.card);
-        if (!card) state.cards = (await api('/api/cards')).cards;
+        if (!card) rememberCards((await api('/api/cards')).cards);
         closeSheet();
         toast('Слово сохранено');
         render();
@@ -1955,7 +2031,7 @@ function wordSheet(card = null) {
       }
       try {
         await api(`/api/cards/${card.id}`, { method: 'DELETE' });
-        state.cards = state.cards.filter((item) => item.id !== card.id);
+        rememberCards((state.allCards || state.cards).filter((item) => item.id !== card.id));
         closeSheet();
         toast('Слово удалено');
         render();
@@ -2119,7 +2195,7 @@ function dealSentence(lessonId, previousId) {
 }
 
 async function startBuilder(lessonId = 'open') {
-  if (!state.sentences) state.sentences = await api('/api/sentences');
+  if (!state.sentences) state.sentences = await api(`/api/sentences?hsk=${state.hskLevel === 3 ? 2 : state.hskLevel}`);
   state.builder = dealSentence(lessonId);
   state.combo = 0;
   dismissPraise();
@@ -2284,6 +2360,12 @@ view.addEventListener('click', async (event) => {
   const target = event.target.closest('button');
   if (!target || !view.contains(target)) return;
 
+  if (target.dataset.hskLevel) {
+    applyHskLevel(Number(target.dataset.hskLevel));
+    if (state.view === 'lesson' || state.view === 'lessonQuiz') state.view = 'lessons';
+    render();
+    return;
+  }
   if (target.dataset.front) {
     setFront(target.dataset.front);
     render();
@@ -2314,7 +2396,7 @@ view.addEventListener('click', async (event) => {
   if (target.dataset.action === 'add-starter') {
     try {
       const data = await api('/api/cards/starter', { method: 'POST', body: {} });
-      state.cards = data.cards;
+      rememberCards(data.cards);
       state.stats = data.stats;
       toast(`В колоду добавлено ${data.added}`);
       updateBadge();
@@ -2447,7 +2529,7 @@ view.addEventListener('click', async (event) => {
           (state.lesson.quiz || []).map((question, index) => [question.id, answersInOriginalOrder(state.lesson.quiz, quiz.answersById)[index]]),
         ));
         state.stats = data.stats;
-        state.cards = data.cards;
+        rememberCards(data.cards);
         const listItem = state.lessons.find((item) => item.id === state.lesson.id);
         if (listItem && data.passed) listItem.completed = true;
         if (data.passed) {
@@ -2756,7 +2838,7 @@ view.addEventListener('click', async (event) => {
             },
           });
           state.user = data.user;
-          state.cards = data.cards;
+          rememberCards(data.cards);
           state.stats = data.stats;
         } catch { /* replay still closes */ }
         state.view = 'today';
@@ -2944,7 +3026,7 @@ view.addEventListener('click', async (event) => {
   if (target.dataset.action === 'import-lesson' && state.lesson) {
     try {
       const data = await api('/api/cards/import', { method: 'POST', body: { lessonId: state.lesson.id } });
-      state.cards = data.cards;
+      rememberCards(data.cards);
       const note = document.getElementById('import-note');
       if (note) note.textContent = `Добавлено ${data.added} ${plural(data.added, 'слово', 'слова', 'слов')}. Уже были в колоде: ${data.skipped}.`;
       toast(`В повторение добавлено ${data.added}`);
@@ -3101,7 +3183,7 @@ async function boot() {
               },
             });
             state.user = data.user;
-            state.cards = data.cards;
+            rememberCards(data.cards);
             state.stats = data.stats;
             updateBadge();
           } catch { /* local flag still lets the user in */ }

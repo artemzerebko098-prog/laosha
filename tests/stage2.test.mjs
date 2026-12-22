@@ -80,8 +80,8 @@ test('dynamic Today resolves four real user states', () => {
 });
 
 test('step-by-step lesson flow keeps cheat-sheet content and chapter grouping', () => {
-  const chapters = groupLessonsByChapter(lessons);
-  assert.deepEqual(chapters.map((chapter) => chapter.title), ['Первые шаги', 'Знакомство', 'Каждый день', 'В городе']);
+  const chapters = groupLessonsByChapter(lessons.filter((lesson) => (lesson.hskLevel || 1) === 1), 1);
+  assert.deepEqual(chapters.map((chapter) => chapter.title), ['Первые шаги', 'Знакомство', 'Каждый день', 'В городе', 'Место и дела', 'О себе']);
   assert.equal(chapters[0].lessons.length, 2);
   const lesson1 = { ...lessons[0], vocabWords: lessons[0].vocab.map((id) => dictionaryById.get(id)) };
   const flow = createLessonFlow(lesson1);

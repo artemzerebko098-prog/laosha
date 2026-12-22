@@ -27,9 +27,11 @@ export function cardsForGameSource(cards = [], dictionary = [], {
   source = 'studied',
   lessons = [],
   now = Date.now(),
+  hskLevel = 1,
 } = {}) {
   if (source === 'course') {
-    return dictionary.filter((word) => word.hsk === 1).map((word) => ({
+    const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
+    return dictionary.filter((word) => Number(word.hsk) <= maxLevel).map((word) => ({
       hanzi: word.hanzi,
       pinyin: word.pinyin,
       translation: word.ru || word.translation,

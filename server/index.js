@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dictionary, dictionaryById, STARTER_IDS } from '../data/dictionary.js';
 import { lessons, lessonsById } from '../data/lessons.js';
+import { HSK1_OFFICIAL, HSK2_OFFICIAL } from '../data/hsk-official.js';
+import { lessonsForLevel, parseHskQuery, wordsForLevel } from '../shared/hsk.js';
 import { suggestWords, numberedToMarked } from '../shared/pinyin.js';
 import { schedule, RATINGS } from '../shared/srs.js';
 import { readClientClock, startOfLocalDayIso } from '../shared/clock.js';
@@ -117,6 +119,7 @@ function publicUser(row) {
       sfx: true,
       theme: 'dark',
       chineseLevel: 'zero',
+      hskLevel: 1,
       onboardingDone: false,
       firstWordLearned: false,
       ...prefs,
@@ -647,6 +650,12 @@ export async function createApp({
         name: 'Лаоша',
         words: dictionary.length,
         lessons: lessons.length,
+        hsk1Words: wordsForLevel(dictionary, 1, { cumulative: false }).length,
+        hsk2Words: wordsForLevel(dictionary, 2, { cumulative: false }).length,
+        hsk1Official: HSK1_OFFICIAL.length,
+        hsk2Official: HSK2_OFFICIAL.length,
+        hsk1Lessons: lessonsForLevel(lessons, 1).length,
+        hsk2Lessons: lessonsForLevel(lessons, 2).length,
         storage: db.kind,
       });
     }
@@ -667,22 +676,28 @@ export async function createApp({
     if (method === 'GET' && pathname === '/api/dictionary') {
       const query = url.searchParams.get('q') || '';
       const limit = Math.min(20, Number(url.searchParams.get('limit') || 8));
-      if (!query) return send(res, 200, { words: dictionary, count: dictionary.length });
+      const hsk = parseHskQuery(url.searchParams.get('hsk'));
+      const source = hsk ? wordsForLevel(dictionary, hsk) : dictionary;
+      if (!query) return send(res, 200, { words: source, count: source.length, hsk: hsk || null });
       const marked = /[1-5]/.test(query) ? numberedToMarked(query) : query;
-      return send(res, 200, { words: suggestWords(dictionary, marked, limit), query: marked });
+      return send(res, 200, { words: suggestWords(source, marked, limit), query: marked, hsk: hsk || null });
     }
 
     if (method === 'GET' && pathname === '/api/lessons') {
       const user = await authUser(req);
       const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
       const byId = new Map(progress.map((row) => [row.lesson_id, row]));
+      const hsk = parseHskQuery(url.searchParams.get('hsk'));
+      const source = hsk ? lessonsForLevel(lessons, hsk) : lessons;
       return send(res, 200, {
-        lessons: lessons.map((lesson) => {
+        hsk: hsk || null,
+        lessons: source.map((lesson) => {
           const row = byId.get(lesson.id) || {};
           const completed = Boolean(row.completed);
           return {
             id: lesson.id,
             number: lesson.number,
+            hskLevel: lesson.hskLevel || 1,
             title: lesson.title,
             kicker: lesson.kicker,
             minutes: lesson.minutes,
@@ -879,6 +894,9 @@ export async function createApp({
         if (typeof body.prefs.sfx === 'boolean') prefs.sfx = body.prefs.sfx;
         if (body.prefs.theme === 'light' || body.prefs.theme === 'dark' || body.prefs.theme === 'system') {
           prefs.theme = body.prefs.theme;
+        }
+        if (body.prefs.hskLevel === 1 || body.prefs.hskLevel === 2 || body.prefs.hskLevel === 3) {
+          prefs.hskLevel = body.prefs.hskLevel;
         }
         prefs = saveOnboardingPrefs(prefs, body.prefs);
       }
@@ -1370,14 +1388,18 @@ export async function createApp({
       const user = await authUser(req);
       const progress = user ? await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [user.id]) : [];
       const completed = new Set(progress.filter((row) => row.completed).map((row) => row.lesson_id));
-      const highest = lessons.reduce((max, lesson) => (completed.has(lesson.id) ? Math.max(max, lesson.number) : max), 0);
+      const hsk = parseHskQuery(url.searchParams.get('hsk'));
+      const source = hsk ? lessonsForLevel(lessons, hsk) : lessons;
+      const highest = source.reduce((max, lesson) => (completed.has(lesson.id) ? Math.max(max, lesson.number) : max), 0);
       const openThrough = Math.max(1, highest || 1);
       return send(res, 200, {
+        hsk: hsk || null,
         openThrough,
         completed: [...completed],
-        lessons: lessons.map((lesson) => ({
+        lessons: source.map((lesson) => ({
           id: lesson.id,
           number: lesson.number,
+          hskLevel: lesson.hskLevel || 1,
           title: lesson.title,
           available: lesson.number <= openThrough + 1 || completed.has(lesson.id) || lesson.number === 1,
           sentences: lesson.sentences.map((sentence) => ({

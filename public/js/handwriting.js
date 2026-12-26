@@ -1,6 +1,7 @@
 import HanziWriter from '/vendor/hanzi-writer.js';
 import { mascotImg } from './mascot.js';
 import { icon } from './icons.js';
+import { pinyinForCharacter } from '/shared/pinyin.js';
 
 const HAN = /\p{Script=Han}/u;
 
@@ -232,8 +233,12 @@ export function renderHandwriting(session, { esc, pyHtml }) {
   if (!session.items.length) {
     return `
       <button class="back-link" type="button" data-action="go-practice">← К практике</button>
-      <p class="empty">Пока нет знакомых иероглифов для прописей. Пройди урок 1 или включи свободную практику.</p>
-      <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
+      <p class="empty">Пока нет знакомых иероглифов для прописей. Добавь свои слова или пройди урок 1 — или включи свободную практику.</p>
+      <div class="stack empty-actions">
+        <button class="primary" type="button" data-action="add-word">Добавить слово</button>
+        <button class="ghost" type="button" data-lesson="tones">Начать урок 1</button>
+        <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>
+      </div>`;
   }
   if (session.done) {
     return `
@@ -263,7 +268,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
         ${session.items.map((entry, index) => entry.chars.map((glyph, charIndex) => {
           const on = index === session.index && charIndex === session.charIndex;
           const label = memory ? `${entry.translation}` : glyph;
-          return `<button class="chip ${on ? 'on' : ''}" type="button" data-write-pick="${index}:${charIndex}">${esc(memory ? `${charIndex + 1}` : glyph)}<small>${esc(entry.pinyin)}</small></button>`;
+          return `<button class="chip ${on ? 'on' : ''}" type="button" data-write-pick="${index}:${charIndex}">${esc(memory ? `${charIndex + 1}` : glyph)}<small>${esc(pinyinForCharacter(entry.hanzi, entry.pinyin, charIndex))}</small></button>`;
         }).join('')).join('')}
       </div>`
     : '';
@@ -298,6 +303,7 @@ export function renderHandwriting(session, { esc, pyHtml }) {
       <button class="icon-btn" type="button" data-speak-text="${esc(item.hanzi)}" aria-label="Прослушать">
         ${icon('speaker')}
       </button>
+      <button class="icon-btn" type="button" data-share-write="1" aria-label="Поделиться словом" title="Поделиться">${icon('share')}</button>
       <button class="chip" type="button" data-action="write-animate">Показать порядок черт</button>
       ${memory ? '<button class="chip" type="button" data-action="write-peek">Подглядеть на 1 сек</button>' : ''}
       <button class="chip" type="button" data-action="write-skip">Другой знак</button>

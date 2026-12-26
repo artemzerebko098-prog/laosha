@@ -117,11 +117,68 @@ CREATE TABLE IF NOT EXISTS seals (
   PRIMARY KEY (user_id, seal_id),
   FOREIGN KEY (user_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS decks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'custom',
+  target_date TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS deck_cards (
+  deck_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  added_at TEXT NOT NULL,
+  PRIMARY KEY (deck_id, card_id),
+  FOREIGN KEY (deck_id) REFERENCES decks(id) ON DELETE CASCADE,
+  FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS shared_decks (
+  code TEXT PRIMARY KEY,
+  deck_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  snapshot_json TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  clone_count INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (deck_id) REFERENCES decks(id) ON DELETE CASCADE,
+  FOREIGN KEY (owner_user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS shared_snapshots (
+  code TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'word',
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  snapshot_json TEXT NOT NULL,
+  fingerprint TEXT NOT NULL DEFAULT '',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  clone_count INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (owner_user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_shared_snapshots_owner ON shared_snapshots (owner_user_id, fingerprint);
+CREATE TABLE IF NOT EXISTS analytics_events (
+  id TEXT PRIMARY KEY,
+  anon_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  prop TEXT NOT NULL DEFAULT '',
+  day_utc TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
 
 const SQLITE_MIGRATIONS = [
   ['users', 'streak_freezes', 'INTEGER NOT NULL DEFAULT 1'],
   ['users', 'memory_writes', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'max_id', 'TEXT'],
   ['lesson_progress', 'quiz_score', 'INTEGER'],
   ['lesson_progress', 'quiz_total', 'INTEGER'],
   ['lesson_progress', 'opened', 'INTEGER NOT NULL DEFAULT 0'],
@@ -141,6 +198,8 @@ const SQLITE_MIGRATIONS = [
   ['reviews', 'prev_repetitions', 'INTEGER'],
   ['reviews', 'prev_due_at', 'TEXT'],
   ['reviews', 'prev_lapses', 'INTEGER'],
+  ['cards', 'origin', 'TEXT'],
+  ['decks', 'target_date', 'TEXT'],
 ];
 
 const POSTGRES_MIGRATIONS = [
@@ -160,6 +219,8 @@ const POSTGRES_MIGRATIONS = [
   'CREATE UNIQUE INDEX IF NOT EXISTS errors_user_error_key ON errors(user_id, error_key)',
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_freezes INTEGER NOT NULL DEFAULT 1',
   'ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_writes INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN IF NOT EXISTS max_id TEXT',
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_max_id ON users (max_id)',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_score INTEGER',
   'ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS quiz_total INTEGER',
   'ALTER TABLE cards ADD COLUMN IF NOT EXISTS favorite INTEGER NOT NULL DEFAULT 0',
@@ -168,6 +229,8 @@ const POSTGRES_MIGRATIONS = [
   'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_repetitions INTEGER',
   'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_due_at TEXT',
   'ALTER TABLE reviews ADD COLUMN IF NOT EXISTS prev_lapses INTEGER',
+  'ALTER TABLE cards ADD COLUMN IF NOT EXISTS origin TEXT',
+  'ALTER TABLE decks ADD COLUMN IF NOT EXISTS target_date TEXT',
 ];
 
 export function toPostgresSql(sql) {
@@ -309,6 +372,7 @@ function migrateSqlite(db, botToken = '') {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_max_id ON users (max_id)');
   migrateSqliteErrors(db);
   anonymizeUsersSqlite(db, botToken);
 }

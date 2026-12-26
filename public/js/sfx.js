@@ -8,6 +8,10 @@ export function isMuted() {
 
 export function setMuted(muted) {
   try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch { /* ignore */ }
+  if (muted) {
+    // mute silences speech too
+    try { globalThis.speechSynthesis?.cancel(); } catch { /* ignore */ }
+  }
   return isMuted();
 }
 
@@ -43,40 +47,50 @@ function tone({ freq = 440, dur = 0.12, type = 'sine', gain = 0.06, slide = 0, d
   osc.stop(t0 + dur + 0.02);
 }
 
+/** Call inside a user gesture: resumes the context and plays a silent buffer (iOS/WebView). */
 export function unlockAudio() {
-  audio();
+  const ac = audio();
+  if (!ac) return;
+  try {
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    const buffer = ac.createBuffer(1, 1, 22050);
+    const src = ac.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ac.destination);
+    src.start(0);
+  } catch { /* ignore */ }
 }
 
 export const sfx = {
   catch() {
-    tone({ freq: 660, dur: 0.1, type: 'triangle', gain: 0.07, slide: 180 });
-    tone({ freq: 990, dur: 0.12, type: 'sine', gain: 0.04, delay: 0.04 });
+    tone({ freq: 660, dur: 0.1, type: 'triangle', gain: 0.119, slide: 180 });
+    tone({ freq: 990, dur: 0.12, type: 'sine', gain: 0.068, delay: 0.04 });
   },
   pop() {
-    tone({ freq: 520, dur: 0.08, type: 'square', gain: 0.035, slide: 240 });
-    tone({ freq: 880, dur: 0.14, type: 'triangle', gain: 0.05, delay: 0.03 });
+    tone({ freq: 520, dur: 0.08, type: 'square', gain: 0.06, slide: 240 });
+    tone({ freq: 880, dur: 0.14, type: 'triangle', gain: 0.085, delay: 0.03 });
   },
   match() {
-    tone({ freq: 587, dur: 0.1, type: 'sine', gain: 0.06 });
-    tone({ freq: 784, dur: 0.14, type: 'triangle', gain: 0.05, delay: 0.06 });
+    tone({ freq: 587, dur: 0.1, type: 'sine', gain: 0.102 });
+    tone({ freq: 784, dur: 0.14, type: 'triangle', gain: 0.085, delay: 0.06 });
   },
   combo() {
-    tone({ freq: 740, dur: 0.08, type: 'triangle', gain: 0.05 });
-    tone({ freq: 988, dur: 0.1, type: 'triangle', gain: 0.05, delay: 0.07 });
-    tone({ freq: 1174, dur: 0.12, type: 'sine', gain: 0.04, delay: 0.14 });
+    tone({ freq: 740, dur: 0.08, type: 'triangle', gain: 0.085 });
+    tone({ freq: 988, dur: 0.1, type: 'triangle', gain: 0.085, delay: 0.07 });
+    tone({ freq: 1174, dur: 0.12, type: 'sine', gain: 0.068, delay: 0.14 });
   },
   wrong() {
-    tone({ freq: 180, dur: 0.16, type: 'sawtooth', gain: 0.04, slide: -60 });
+    tone({ freq: 180, dur: 0.16, type: 'sawtooth', gain: 0.068, slide: -60 });
   },
   miss() {
-    tone({ freq: 240, dur: 0.18, type: 'triangle', gain: 0.045, slide: -80 });
+    tone({ freq: 240, dur: 0.18, type: 'triangle', gain: 0.076, slide: -80 });
   },
   clear() {
-    tone({ freq: 523, dur: 0.1, type: 'sine', gain: 0.05 });
-    tone({ freq: 659, dur: 0.1, type: 'sine', gain: 0.05, delay: 0.08 });
-    tone({ freq: 784, dur: 0.16, type: 'triangle', gain: 0.05, delay: 0.16 });
+    tone({ freq: 523, dur: 0.1, type: 'sine', gain: 0.085 });
+    tone({ freq: 659, dur: 0.1, type: 'sine', gain: 0.085, delay: 0.08 });
+    tone({ freq: 784, dur: 0.16, type: 'triangle', gain: 0.085, delay: 0.16 });
   },
   over() {
-    tone({ freq: 330, dur: 0.18, type: 'triangle', gain: 0.05, slide: -90 });
+    tone({ freq: 330, dur: 0.18, type: 'triangle', gain: 0.085, slide: -90 });
   },
 };

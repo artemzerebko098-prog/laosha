@@ -13,6 +13,10 @@ export const SHARE_CONFIG = {
   title: 'Лаоша — китайский с нуля',
   text: 'Учу китайский с нуля в «Лаоше» — карточки, прописи пальцем и мини-игры бесплатно!',
   url: '',
+  platformUrls: {
+    telegram: 'https://t.me/Laosha_cn_bot/app',
+    max: 'https://max.ru/id280123631588_bot?startapp',
+  },
 };
 
 export const THEME_KEY = 'laosha.theme';

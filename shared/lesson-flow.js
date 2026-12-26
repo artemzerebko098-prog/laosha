@@ -59,7 +59,7 @@ export function lessonVisualState(lesson = {}, { currentId } = {}) {
 
 export function introSentences(lesson = {}) {
   const lead = (lesson.sections || []).find((section) => section.type === 'lead')?.text || lesson.summary || '';
-  const parts = String(lead).split(/(?<=[.!?])\s+/).filter(Boolean);
+  const parts = String(lead).replace(/([.!?])\s+/g, '$1\u0000').split('\u0000').map((part) => part.trim()).filter(Boolean);
   if (parts.length >= 2) return parts.slice(0, 3);
   const extra = lesson.summary && lesson.summary !== lead ? lesson.summary : '';
   return [lead, extra].filter(Boolean).slice(0, 3);

@@ -1,9 +1,12 @@
 import { isHardCard } from './study.js';
+import { cardHskLevel, isCustomCard } from './dictionary-filters.js';
 
 export const GAME_SOURCES = [
   { id: 'studied', label: 'Все изученные слова' },
+  { id: 'random', label: 'Случайные слова' },
   { id: 'hsk1', label: 'HSK 1 · С нуля' },
   { id: 'hsk2', label: 'HSK 2 · Базовый' },
+  { id: 'custom', label: 'Мои слова' },
   { id: 'last', label: 'Слова последнего урока' },
   { id: 'hard', label: 'Сложные слова' },
   { id: 'favorites', label: 'Избранное' },
@@ -11,6 +14,39 @@ export const GAME_SOURCES = [
   { id: 'theme-travel', label: 'Тема: дорога' },
   { id: 'course', label: 'Все слова курса' },
 ];
+
+export const RANDOM_SOURCE_IDS = ['random', 'random-hsk1', 'random-hsk12', 'random-all'];
+
+export const RANDOM_SCOPES = [
+  { id: 'random-hsk1', label: 'HSK 1' },
+  { id: 'random-hsk12', label: 'HSK 1–2' },
+  { id: 'random-all', label: 'Всё' },
+];
+
+export function isRandomSource(source) {
+  return RANDOM_SOURCE_IDS.includes(source);
+}
+
+/** «Случайные слова» ignores the user's HSK level: the sub-switch decides the pool. */
+export function randomScopeOf(source) {
+  if (source === 'random-hsk1' || source === 'random-hsk12') return source;
+  return 'random-all';
+}
+
+export function randomDictionaryWords(dictionary = [], source = 'random') {
+  const scope = randomScopeOf(source);
+  return (dictionary || []).filter((word) => {
+    const level = Number(word.hsk) || 1;
+    if (scope === 'random-hsk1') return level <= 1;
+    if (scope === 'random-hsk12') return level <= 2;
+    return true;
+  });
+}
+
+/** New players and guests (fewer than 4 studied cards) start with random dictionary words. */
+export function defaultGameSource(studiedCount = 0) {
+  return Number(studiedCount) < 4 ? 'random' : 'studied';
+}
 
 const THEME_IDS = {
   'theme-food': ['chi', 'he', 'shui', 'cha', 'mifan', 'xihuan', 'xiang', 'yao', 'cai', 'pingguo', 'shuiguo', 'haochi', 'kafei', 'niunai', 'mian', 'jidan', 'yu', 'xigua', 'yangrou'],
@@ -27,9 +63,28 @@ export function gameModeById(id) {
   return GAME_MODES.find((item) => item.id === id) || GAME_MODES[1];
 }
 
+function completedTimestamp(lesson) {
+  const raw = lesson?.completedAt || lesson?.completed_at || null;
+  if (!raw) return Number.NaN;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
 export function lastCompletedLesson(lessons = []) {
-  const done = [...lessons].filter((lesson) => lesson.completed);
-  return done[0] || lessons.find((lesson) => lesson.number === 1) || null;
+  const done = (lessons || [])
+    .map((lesson, index) => ({ lesson, index, ts: completedTimestamp(lesson) }))
+    .filter(({ lesson }) => Boolean(lesson?.completed));
+  if (!done.length) return (lessons || []).find((lesson) => lesson.number === 1) || null;
+  done.sort((a, b) => {
+    const aHasTs = Number.isFinite(a.ts);
+    const bHasTs = Number.isFinite(b.ts);
+    if (aHasTs && bHasTs && b.ts !== a.ts) return b.ts - a.ts;
+    if (aHasTs !== bHasTs) return bHasTs ? 1 : -1;
+    const numDiff = (Number(b.lesson.number) || 0) - (Number(a.lesson.number) || 0);
+    if (numDiff !== 0) return numDiff;
+    return b.index - a.index;
+  });
+  return done[0].lesson;
 }
 
 export function cardsForGameSource(cards = [], dictionary = [], {
@@ -39,10 +94,15 @@ export function cardsForGameSource(cards = [], dictionary = [], {
   hskLevel = 1,
 } = {}) {
   const dictById = new Map((dictionary || []).map((word) => [word.id, word]));
-  const withLevel = (card) => {
-    const word = dictById.get(card.dictId || card.dict_id);
-    return Number(card.hsk || word?.hsk || 1);
-  };
+  const withLevel = (card) => cardHskLevel(card, dictById);
+  if (isRandomSource(source)) {
+    return randomDictionaryWords(dictionary, source).map((word) => ({
+      hanzi: word.hanzi,
+      pinyin: word.pinyin,
+      translation: word.ru || word.translation,
+      dictId: word.id,
+    }));
+  }
   if (source === 'course') {
     const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
     return dictionary.filter((word) => Number(word.hsk) <= maxLevel).map((word) => ({
@@ -54,6 +114,7 @@ export function cardsForGameSource(cards = [], dictionary = [], {
   }
   if (source === 'hsk1') return cards.filter((card) => withLevel(card) === 1);
   if (source === 'hsk2') return cards.filter((card) => withLevel(card) === 2);
+  if (source === 'custom') return cards.filter((card) => isCustomCard(card));
   if (THEME_IDS[source]) {
     const ids = new Set(THEME_IDS[source]);
     const fromCards = cards.filter((card) => ids.has(card.dictId) || ids.has(card.dict_id));

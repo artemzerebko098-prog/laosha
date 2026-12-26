@@ -4,12 +4,12 @@ import { mascotImg } from './mascot.js';
 
 export const GAMES = [
   {
-    id: 'catcher',
-    action: 'open-catcher',
-    title: 'Лаоша ловит иероглифы',
-    blurb: 'Журавль с корзинкой ловит нужный знак среди фонариков.',
-    cover: '/img/game-catch.jpg',
-    tone: 'catcher',
+    id: 'tones',
+    action: 'open-tones',
+    title: 'Тоновые горки',
+    blurb: 'Послушай и угадай один из 4 тонов · тренирует слух.',
+    cover: '/img/game-tones.svg',
+    tone: 'tones',
   },
   {
     id: 'lanterns',

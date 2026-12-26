@@ -15,10 +15,20 @@ export const FIRST_WORD_OPTIONS = ['Спасибо', 'Привет', 'До св�
 
 export const ONBOARDING_STEPS = [
   { id: 'hello', title: 'Знакомство' },
+  { id: 'goal', title: 'С чего начнём' },
   { id: 'level', title: 'Уровень' },
   { id: 'rhythm', title: 'Ритм дня' },
   { id: 'word', title: 'Первое слово' },
 ];
+
+export const STUDY_GOALS = [
+  { id: 'course', label: 'Изучать китайский с нуля', hint: 'Уроки по порядку, слова из курса' },
+  { id: 'custom', label: 'Учить свои слова', hint: 'Добавляй слова из учебника, тетради или уроков' },
+];
+
+export function normalizeStudyGoal(value) {
+  return value === 'custom' ? 'custom' : value === 'course' ? 'course' : null;
+}
 
 export const LEVEL_CHOICES = [
   { id: 'zero', label: 'Начинаю с нуля' },
@@ -44,6 +54,8 @@ export function saveOnboardingPrefs(prefs = {}, patch = {}) {
   if (patch.placementDone) next.placementDone = true;
   if (patch.dailyGoal != null) next.dailyGoal = normalizeDailyGoal(patch.dailyGoal);
   if (patch.onboardingDone) next.onboardingDone = true;
+  const goal = normalizeStudyGoal(patch.studyGoal);
+  if (goal) next.studyGoal = goal;
   if (patch.firstWordLearned) next.firstWordLearned = true;
   return next;
 }

@@ -1,0 +1,14 @@
+meta:
+  environment: nodejs
+  toolchain:
+    name: npm
+    version: 22
+build:
+  skip: false
+  artifacts:
+    "*": /
+run:
+  command: npm run start
+  persistenceMount: /data
+  containerPort: 8787
+  servicePort: 8787

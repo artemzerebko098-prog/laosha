@@ -1,4 +1,6 @@
 import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/shared/pinyin.js';
+import { store } from './storage.js';
+import { initPlatform } from './platform.js';
 import { previewLabels } from '/shared/srs.js';
 import { checkSentence as sentenceMatches, dealTiles } from '/shared/sentences.js';
 import { dailyPlan, teaSteps, uniqueHanziCount } from '/shared/progress.js';
@@ -8,10 +10,33 @@ import {
   nextUnfinishedStep,
   remainingMinutes,
   resolveTodayState,
+  selfStudyHome,
+  TODAY_SELF_STUDY,
   todayCopy,
   todayRoute,
 } from '/shared/today.js';
-import { DICTIONARY_FILTERS, filterDictionaryCards } from '/shared/dictionary-filters.js';
+import {
+  DICTIONARY_FILTERS,
+  PRIMARY_DICT_TABS,
+  SECONDARY_DICT_FILTERS,
+  filterDictionaryCards,
+  isCustomCard,
+  isSecondaryFilter,
+} from '/shared/dictionary-filters.js';
+import { parseBulkLines, MAX_BULK_IMPORT_LINES } from '/shared/bulk-import.js';
+import { checkPinyinAnswer } from '/shared/pinyin-check.js';
+import { parseStartParam, resolveDeepLink } from '/shared/deeplinks.js';
+import { bulkCountBucket } from '/shared/analytics.js';
+import { buildListeningSession } from '/shared/listening.js';
+import {
+  cramSummary,
+  formatTargetDateBadge,
+  prioritizeCramCards,
+  tomorrowDateIso,
+} from '/shared/cram.js';
+import { buildDeckTestSession } from '/shared/deck-quiz.js';
+import { DEFAULT_REMINDER_PREFS, REMINDER_TIME_OPTIONS } from '/shared/reminders.js';
+import { resolveShortcut } from '/shared/shortcuts.js';
 import { chapterArt } from '/shared/chapter-art.js';
 import { lessonMetaLine, lessonShortTitle, levelProgress, nextCourseLesson } from '/shared/course.js';
 import {
@@ -36,7 +61,17 @@ import {
   quickCheckForLesson,
   toneCurvePath,
 } from '/shared/lesson-flow.js';
-import { cardsForGameSource, GAME_MODES, GAME_SOURCES, gameModeById } from '/shared/games-setup.js';
+import {
+  cardsForGameSource,
+  defaultGameSource,
+  GAME_MODES,
+  GAME_SOURCES,
+  gameModeById,
+  isRandomSource,
+  RANDOM_SCOPES,
+  randomScopeOf,
+} from '/shared/games-setup.js';
+import { uniqueMissedWords } from '/shared/arcade.js';
 import {
   answersInOriginalOrder,
   isCorrectPick,
@@ -45,9 +80,13 @@ import {
   prepareQuiz,
 } from '/shared/quiz.js';
 import {
+  buildFlashcardQueue,
   cardsForScope,
+  emptyDictionaryState,
   emptyPracticeCopy,
   filterSentencesByCards,
+  QUIZ_PROMPTS,
+  reviewSummary,
   knowledgeProgress,
   lessonButtonLabel,
   PRACTICE_SCOPES,
@@ -62,11 +101,12 @@ import {
   lessonsForLevel,
   normalizeHskLevel,
 } from '/shared/hsk.js';
-import { primeVoices, speak, voiceHint } from './audio.js';
+import { cancelSpeech, gameVoiceHintOnce, hasChineseVoice as hasChineseVoiceSafe, primeVoices, speak, unlockSpeech, voiceHint } from './audio.js';
 import { bindPraise, dismissPraise, mascotImg, praise } from './mascot.js';
 import { icon } from './icons.js';
 import { CONTACTS } from './config.js';
-import { copyAppLink, scoreShareText, shareApp } from './share.js';
+import { copyAppLink, scoreShareText, shareApp, openUnifiedShareSheet, closeShareSheet } from './share.js';
+import { sharePreviewText, defaultListTitle } from '/shared/share-preview.js';
 import { applyTheme, readTheme, readThemePref, setThemePref, watchSystemTheme } from './theme.js';
 import { closeTour, resetTourFlag, shouldShowTour, startTour } from './tour.js';
 import {
@@ -74,8 +114,8 @@ import {
 } from './handwriting.js';
 import { renderGamesLobby } from './arcade.js';
 import {
-  createCatcherSession, mountCatcher, refreshCatcherHud, renderCatcher, startCatcherRound, unmountCatcher,
-} from './catcher.js';
+  createTonesSession, mountTones, refreshTonesHud, renderTones, startTonesRound, unmountTones,
+} from './tones.js';
 import {
   createLanternSession, mountLanterns, refreshLanternHud, renderLanterns, startLanternRound, unmountLanterns,
 } from './lanterns.js';
@@ -84,12 +124,14 @@ import {
 } from './mahjong.js';
 import { isMuted, setMuted, toggleMuted, unlockAudio } from './sfx.js';
 
-const tg = window.Telegram?.WebApp;
+let tg = null; /* Telegram WebApp, если приложение открыто в Telegram */
+let maxApp = null; /* MAX WebApp (window.WebApp), если приложение открыто в MAX */
+let hostKind = 'web';
 const view = document.getElementById('view');
 const sheetRoot = document.getElementById('sheet');
 
 const state = {
-  token: localStorage.getItem('laosha.token') || '',
+  token: store.get('laosha.token') || '',
   user: null,
   cards: [],
   allCards: [],
@@ -97,25 +139,34 @@ const state = {
   allLessons: [],
   dictionary: [],
   allDictionary: [],
-  hskLevel: normalizeHskLevel(localStorage.getItem(HSK_STORAGE_KEY) || 1),
+  hskLevel: normalizeHskLevel(store.get(HSK_STORAGE_KEY) || 1),
   stats: null,
   errors: [],
   seals: [],
   view: 'today',
   lesson: null,
   lessonQuiz: null,
-  front: localStorage.getItem('laosha.front') || 'both',
+  front: store.get('laosha.front') || 'both',
   review: null,
   quiz: null,
   builder: null,
   sentences: null,
+  decks: [],
+  wordTab: 'all',
+  activeDeckId: null,
   wordFilter: 'all',
+  reviewDirection: store.get('laosha.reviewDirection') || 'zh-ru',
+  pinyinCheck: store.get('laosha.pinyinCheck') === '1',
+  miniCheck: null,
+  sharedDeck: null,
+  wordSelectMode: false,
+  wordSelected: [],
   assessment: null,
   dialogue: null,
   wordQuery: '',
   wordDetail: null,
   lessonFlow: null,
-  gameSetup: { source: 'studied', mode: 'normal', gameId: null },
+  gameSetup: { source: 'studied', mode: 'normal', gameId: null, randomScope: 'random-all', prompt: { tones: 'listen', lanterns: 'ru', mahjong: 'ru' }, chosen: false },
   practiceFrom: 'practice',
   verification: 'off',
   write: null,
@@ -125,8 +176,11 @@ const state = {
   studyPane: 'practice',
   theme: readTheme(),
   combo: 0,
-  practiceScope: localStorage.getItem('laosha.practiceScope') || 'studied',
+  practiceScope: store.get('laosha.practiceScope') || 'studied',
   errorPick: null,
+  listening: null,
+  deckTest: null,
+  listeningCount: Number(store.get('laosha.listeningCount') || 0),
 };
 
 const SUB = {
@@ -138,7 +192,7 @@ const SUB = {
   builder: 'сборка предложений',
   write: 'прописи',
   games: 'закрепление в игре',
-  catcher: 'ловит иероглифы',
+  tones: 'тоновые горки',
   lanterns: 'лопай фонарики',
   mahjong: 'маджонг-блиц',
   words: 'мой словарь',
@@ -151,6 +205,10 @@ const SUB = {
   checkpoint: 'проверка главы',
   levelTest: 'итоговый тест',
   placement: 'определение уровня',
+  miniCheck: 'мини-проверка',
+  sharedDeck: 'набор слов',
+  listening: 'на слух',
+  deckTest: 'контрольная по набору',
 };
 
 const FAQ = [
@@ -172,7 +230,7 @@ const FAQ = [
   },
   {
     q: 'Как синхронизировать колоду?',
-    a: 'Гостевой прогресс живёт, пока не очистишь данные браузера. Чтобы открыть ту же колоду на другом устройстве, создай аккаунт по почте в профиле. В Telegram вход происходит сам.',
+    a: 'Гостевой прогресс живёт, пока не очистишь данные браузера. Чтобы открыть ту же колоду на другом устройстве, создай аккаунт по почте в профиле. В Telegram и MAX вход происходит сам.',
   },
 ];
 
@@ -223,7 +281,7 @@ function toast(message) {
 
 function saveToken(token) {
   state.token = token;
-  localStorage.setItem('laosha.token', token);
+  store.set('laosha.token', token);
 }
 
 function localClock() {
@@ -257,19 +315,26 @@ async function api(path, options = {}) {
   return data;
 }
 
+function trackEvent(event, prop = '') {
+  if (!state.token) return;
+  api('/api/events', { method: 'POST', body: { event, prop } }).catch(() => {});
+}
+
 async function refreshAll() {
-  const [me, cards, lessons, dictionary, errors] = await Promise.all([
+  const [me, cards, lessons, dictionary, errors, decks] = await Promise.all([
     api('/api/me'),
     api('/api/cards'),
     api('/api/lessons'),
     api('/api/dictionary'),
     api('/api/errors'),
+    api('/api/decks').catch(() => ({ decks: [] })),
   ]);
   state.user = me.user;
   state.stats = me.stats;
   state.verification = me.telegramVerification;
   state.allCards = cards.cards;
   state.cards = cards.cards;
+  state.decks = decks.decks || [];
   state.allLessons = lessons.lessons;
   state.allDictionary = dictionary.words;
   if (me.user.prefs?.hskLevel) state.hskLevel = normalizeHskLevel(me.user.prefs.hskLevel);
@@ -278,6 +343,14 @@ async function refreshAll() {
   state.seals = me.stats?.seals || [];
   if (me.user.prefs?.front) state.front = me.user.prefs.front;
   if (me.user.prefs?.pinyinDefault) state.front = me.user.prefs.pinyinDefault;
+  if (me.user.prefs?.reviewDirection === 'zh-ru' || me.user.prefs?.reviewDirection === 'ru-zh') {
+    state.reviewDirection = me.user.prefs.reviewDirection;
+    store.set('laosha.reviewDirection', state.reviewDirection);
+  }
+  if (typeof me.user.prefs?.pinyinCheck === 'boolean') {
+    state.pinyinCheck = me.user.prefs.pinyinCheck;
+    store.set('laosha.pinyinCheck', state.pinyinCheck ? '1' : '0');
+  }
   if (typeof me.user.prefs?.sfx === 'boolean') setMuted(!me.user.prefs.sfx);
   updateBadge();
 }
@@ -393,8 +466,20 @@ function practiceBackLabel() {
 
 function setFront(front) {
   state.front = front;
-  localStorage.setItem('laosha.front', front);
+  store.set('laosha.front', front);
   api('/api/me', { method: 'PATCH', body: { prefs: { front, pinyinDefault: front } } }).catch(() => {});
+}
+
+function setReviewDirection(dir) {
+  state.reviewDirection = dir === 'ru-zh' ? 'ru-zh' : 'zh-ru';
+  store.set('laosha.reviewDirection', state.reviewDirection);
+  api('/api/me', { method: 'PATCH', body: { prefs: { reviewDirection: state.reviewDirection } } }).catch(() => {});
+}
+
+function setPinyinCheck(enabled) {
+  state.pinyinCheck = Boolean(enabled);
+  store.set('laosha.pinyinCheck', state.pinyinCheck ? '1' : '0');
+  api('/api/me', { method: 'PATCH', body: { prefs: { pinyinCheck: state.pinyinCheck } } }).catch(() => {});
 }
 
 function frontToggle() {
@@ -405,6 +490,17 @@ function frontToggle() {
     </div>`;
 }
 
+function reviewControlsHtml() {
+  return `
+    <div class="review-controls">
+      <div class="segment" role="group" aria-label="Направление карточек">
+        <button type="button" data-review-dir="zh-ru" class="${state.reviewDirection === 'zh-ru' ? 'on' : ''}">中文 → RU</button>
+        <button type="button" data-review-dir="ru-zh" class="${state.reviewDirection === 'ru-zh' ? 'on' : ''}">RU → 中文</button>
+      </div>
+      <button type="button" class="chip ${state.pinyinCheck ? 'on' : ''}" data-action="toggle-pinyin-check">Проверять пиньинь</button>
+    </div>`;
+}
+
 function rememberCards(cards) {
   state.allCards = cards || [];
   state.cards = [...state.allCards];
@@ -412,7 +508,7 @@ function rememberCards(cards) {
 
 function applyHskLevel(level, { persist = true } = {}) {
   state.hskLevel = normalizeHskLevel(level);
-  localStorage.setItem(HSK_STORAGE_KEY, String(state.hskLevel));
+  store.set(HSK_STORAGE_KEY, String(state.hskLevel));
   const readyLevel = state.hskLevel === 3 ? 2 : state.hskLevel;
   state.lessons = lessonsForLevel(state.allLessons || [], readyLevel);
   state.dictionary = [...(state.allDictionary || [])];
@@ -439,8 +535,8 @@ function hskSwitcher() {
 
 function maybeExplainHsk() {
   try {
-    if (localStorage.getItem(HSK_EXPLAINED_KEY) === '1') return;
-    localStorage.setItem(HSK_EXPLAINED_KEY, '1');
+    if (store.get(HSK_EXPLAINED_KEY) === '1') return;
+    store.set(HSK_EXPLAINED_KEY, '1');
   } catch { /* ignore */ }
   explainHsk();
 }
@@ -488,7 +584,7 @@ function currentLessonMeta() {
 function setPracticeScope(scope) {
   const next = PRACTICE_SCOPES.some((item) => item.id === scope) ? scope : 'studied';
   state.practiceScope = next;
-  localStorage.setItem('laosha.practiceScope', next);
+  store.set('laosha.practiceScope', next);
 }
 
 function scopedCards() {
@@ -518,7 +614,8 @@ function emptyPracticeState() {
       <strong>Пока нечего тренировать</strong>
       <p>${esc(emptyPracticeCopy(state.practiceScope))}</p>
       <div class="stack" style="margin-top:12px">
-        <button class="primary" type="button" data-lesson="tones">Начать урок 1</button>
+        <button class="primary" type="button" data-action="add-word">Добавить слово</button>
+        <button class="ghost" type="button" data-lesson="tones">Начать урок 1</button>
         ${state.practiceScope === 'free' ? '' : '<button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>'}
       </div>
     </div>`;
@@ -573,6 +670,8 @@ function todayModel() {
     lessonsCompleted: completed,
     daily,
     dailyGoal: goal,
+    customCount: state.cards.filter(isCustomCard).length,
+    studyGoal: studyGoal(),
   });
   const lesson = nextLesson();
   const due = dueCards().length;
@@ -613,9 +712,33 @@ function routeButtons(route) {
     </div>`;
 }
 
+function studyGoal() {
+  return state.user?.prefs?.studyGoal || store.get('laosha.studyGoal') || null;
+}
+
+function renderSelfStudyToday(model) {
+  const home = selfStudyHome({ cardCount: state.cards.length, due: model.due });
+  return `
+    <section class="hero-card today-welcome">
+      ${mascotImg('tea', 'hero-avatar', 'Лаоша')}
+      <div class="hero-copy">
+        <p class="eyebrow">${esc(home.kicker)}</p>
+        <h2>${esc(home.title)}</h2>
+        <p class="lede">${esc(home.lede)}</p>
+      </div>
+    </section>
+    <div class="stack self-study-actions">
+      <button class="primary" type="button" data-action="${esc(home.primary.action)}">${esc(home.primary.label)}</button>
+      ${home.secondary.map((item) => `<button class="ghost" type="button" data-action="${esc(item.action)}">${esc(item.label)}</button>`).join('')}
+      <button class="ghost" type="button" data-action="open-words">Мой словарь</button>
+    </div>
+    <p class="quiet-link-row"><button class="link-quiet" type="button" data-lesson="tones">${esc(home.lessonLink)}</button></p>`;
+}
+
 function renderToday() {
   const model = todayModel();
   const stats = state.stats || {};
+  if (model.stateId === TODAY_SELF_STUDY) return renderSelfStudyToday(model);
   if (model.stateId === 1) {
     const lesson = (state.allLessons || []).find((item) => item.id === 'tones') || model.lesson;
     return `
@@ -631,6 +754,7 @@ function renderToday() {
         <p class="eyebrow">сегодня</p>
         <h2>${esc(model.copy.title)}</h2>
         <button class="primary" type="button" data-lesson="${esc(lesson?.id || 'tones')}">${esc(model.copy.cta)}</button>
+        <button class="ghost add-word-quiet" type="button" data-action="add-word">＋ Добавить слово</button>
       </section>
       <section class="learn-today">
         <p class="eyebrow">сегодня ты научишься</p>
@@ -670,7 +794,8 @@ function renderToday() {
       </div>
     </section>
     ${routeButtons(model.route)}
-    <button class="primary hero-cta" type="button" data-today-step="${esc(ctaAction)}" data-lesson-id="${esc(next?.lessonId || model.lesson?.id || '')}">${esc(model.copy.cta)}</button>`;
+    <button class="primary hero-cta" type="button" data-today-step="${esc(ctaAction)}" data-lesson-id="${esc(next?.lessonId || model.lesson?.id || '')}">${esc(model.copy.cta)}</button>
+    <button class="ghost add-word-quiet" type="button" data-action="add-word">＋ Добавить слово</button>`;
 }
 
 function practiceCountLabel(kind) {
@@ -680,8 +805,9 @@ function practiceCountLabel(kind) {
   if (kind === 'cards') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} в колоде`;
   if (kind === 'dict') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} в словаре`;
   if (kind === 'write') return `${chars} ${plural(chars, 'доступный знак', 'доступных знака', 'доступных знаков')}`;
-  if (kind === 'builder') return state.cards.length ? 'Знакомые слова и выражения' : 'сначала пройди урок';
+  if (kind === 'builder') return state.cards.length ? 'Знакомые слова и выражения' : 'добавь слова или пройди урок';
   if (kind === 'quiz') return `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} для проверки`;
+  if (kind === 'listening') return state.cards.length ? `${state.cards.length} ${plural(state.cards.length, 'слово', 'слова', 'слов')} на слух` : 'добавь слова или пройди урок';
   if (kind === 'errors') {
     const n = state.errors.length;
     return n ? `${n} ${plural(n, 'ошибка', 'ошибки', 'ошибок')} на разбор` : 'Пока нет ошибок на разбор';
@@ -697,6 +823,7 @@ function renderPractice() {
     { action: 'open-words', icon: 'book', title: 'Мой словарь', text: 'Поиск, добавление и правка своих слов.', count: practiceCountLabel('dict') },
     { action: 'start-write', icon: 'pen', title: 'Прописи', text: 'Пиши иероглиф черта за чертой.', count: practiceCountLabel('write') },
     { action: 'start-builder', icon: 'puzzle', title: 'Сборка предложений', text: 'Грамматика и порядок слов в живых фразах.', count: practiceCountLabel('builder') },
+    { action: 'start-listening', icon: 'speaker', title: 'На слух', text: 'Узнавай слово только по звучанию — без подсказки иероглифов.', count: practiceCountLabel('listening') },
     { action: 'start-quiz', icon: 'bolt', title: 'Быстрый тест', text: 'Короткая проверка, что уже держится в памяти.', count: practiceCountLabel('quiz') },
     { action: 'start-errors', icon: 'wrench', title: 'Работа над ошибками', text: 'Слова, тоны, произношение, грамматика и вопросы из зачётов.', count: practiceCountLabel('errors') },
   ];
@@ -709,6 +836,8 @@ function renderPractice() {
         <p class="lede">Выбери, что хочешь потренировать</p>
       </div>
     </section>
+    <button class="secondary add-word-bar" type="button" data-action="add-word">＋ Добавить слово</button>
+    ${renderTargetDeckBanner()}
     <div class="practice-cards">
       ${cards.map((card) => {
         const primary = due > 0 && card.action === 'start-review';
@@ -749,21 +878,51 @@ function actionIcons() {
       <button class="icon-btn" type="button" data-open="notes" data-stop aria-label="Заметки">
         <svg viewBox="0 0 24 24"><path d="M7 4.5h10v15H7z"/><path d="M9.5 9h5M9.5 12.5h5M9.5 16h3"/></svg>
       </button>
+      <button class="icon-btn" type="button" data-share-current="1" data-stop aria-label="Поделиться словом" title="Поделиться">
+        ${icon('share')}
+      </button>
     </div>`;
 }
 
 function renderReview() {
   const session = state.review;
   if (!session || !session.queue.length) {
+    if (session?.mode === 'cram') {
+      const hardCount = (session.cramHard || []).length;
+      const cs = cramSummary({
+        total: session.cramTotal || session.reviewed || 0,
+        reviewed: session.reviewed || 0,
+        hardCount,
+      });
+      return `
+        <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
+        <div class="summary">
+          <p class="eyebrow">выучить к завтра${session.deckTitle ? ` · ${esc(session.deckTitle)}` : ''}</p>
+          <h2>${esc(cs.title)}</h2>
+          <p class="lede">${esc(cs.text)}</p>
+        </div>
+        <div class="stack" style="margin-top:18px">
+          ${hardCount ? `<button class="primary" type="button" data-action="cram-retry-hard">Повторить сложные (${hardCount})</button>` : ''}
+          <button class="${hardCount ? 'ghost' : 'primary'}" type="button" data-action="${practiceBack()}">Вернуться</button>
+        </div>`;
+    }
+    const summary = reviewSummary({
+      reviewed: session?.reviewed || 0,
+      stoppedEarly: Boolean(session?.stoppedEarly),
+      remaining: session?.parked?.length || 0,
+      mode: session?.mode || 'review',
+    });
+    const canContinue = summary.kind === 'stopped';
     return `
       <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
       <div class="summary">
-        <p class="eyebrow">сессия закончена</p>
-        <h2>${session?.reviewed ? 'Хорошая работа' : 'Пока нечего повторять'}</h2>
-        <p class="lede">${session?.reviewed ? `Повторено ${session.reviewed} ${plural(session.reviewed, 'карточка', 'карточки', 'карточек')}. Следующий срок уже записан.` : 'Сейчас нет карточек к повторению.'}</p>
+        <p class="eyebrow">${esc(summary.eyebrow)}</p>
+        <h2>${esc(summary.title)}</h2>
+        <p class="lede">${esc(summary.text)}</p>
       </div>
       <div class="stack" style="margin-top:18px">
-        <button class="primary" type="button" data-action="${practiceBack()}">Вернуться</button>
+        ${canContinue ? '<button class="primary" type="button" data-action="continue-review">Продолжить</button>' : ''}
+        <button class="${canContinue ? 'ghost' : 'primary'}" type="button" data-action="${practiceBack()}">Вернуться</button>
         <button class="ghost" type="button" data-action="start-quiz">Быстрый тест</button>
       </div>`;
   }
@@ -778,32 +937,50 @@ function renderReview() {
   const remaining = session.queue.length;
   const total = session.reviewed + session.queue.length;
   const showPinyinFront = state.front === 'both';
+  const ruToZh = state.reviewDirection === 'ru-zh';
+  const pyRes = session.pinyinResult || null;
+  const frontHtml = ruToZh
+    ? `<div class="translation">${esc(card.translation)}</div>`
+    : `<div class="hanzi">${esc(card.hanzi)}</div>
+       <div class="pinyin">${showPinyinFront && !state.pinyinCheck ? pyHtml(card.pinyin) : ''}</div>
+       ${actionIcons()}`;
+  const backHtml = ruToZh
+    ? `<div class="hanzi small">${esc(card.hanzi)}</div>
+       <div class="pinyin">${pyHtml(card.pinyin)}</div>
+       <div class="translation subtle">${esc(card.translation)}</div>
+       ${actionIcons()}`
+    : `<div class="hanzi small">${esc(card.hanzi)}</div>
+       ${showPinyinFront && !state.pinyinCheck ? '' : `<div class="pinyin">${pyHtml(card.pinyin)}</div>`}
+       <div class="translation">${esc(card.translation)}</div>
+       ${actionIcons()}`;
+  const pinyinBoxHtml = state.pinyinCheck && !session.flipped ? `
+    <div class="pinyin-check-box" data-stop>
+      <div class="pinyin-check-row">
+        <input id="pinyin-check-input" type="text" value="${esc(session.pinyinInput || '')}" placeholder="ni3 hao3 или nǐ hǎo" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="ghost" type="button" id="pinyin-check-btn">Проверить</button>
+      </div>
+      ${pyRes ? `<p class="pinyin-check-msg ${esc(pyRes.status)}">${esc(pyRes.hint)}</p>` : ''}
+    </div>` : '';
   return `
     <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
+    ${session.deckTitle ? `<p class="deck-banner">${session.mode === 'cram' ? 'К завтра · ' : 'Набор: '}${esc(session.deckTitle)}</p>` : ''}
     ${comboHtml()}
     ${progressLine(done / Math.max(total, 1))}
     <div class="row" style="justify-content:space-between;margin:6px 0 8px">
       <p class="meta">Осталось ${remaining} ${plural(remaining, 'карточка', 'карточки', 'карточек')}</p>
-      <button class="chip fav-chip ${card.favorite ? 'on' : ''}" type="button" data-fav-card="${esc(card.id)}">${icon('star')} ${card.favorite ? 'В избранном' : 'В избранное'}</button>
+      ${session.ephemeral ? '' : `<button class="chip fav-chip ${card.favorite ? 'on' : ''}" type="button" data-fav-card="${esc(card.id)}">${icon('star')} ${card.favorite ? 'В избранном' : 'В избранное'}</button>`}
     </div>
-    ${frontToggle()}
+    ${reviewControlsHtml()}
+    ${ruToZh ? '' : frontToggle()}
     <div class="card-stage">
       <div class="flip ${session.flipped ? 'is-flipped' : ''}" data-flip>
-        <div class="face">
-          <div class="hanzi">${esc(card.hanzi)}</div>
-          <div class="pinyin">${showPinyinFront ? pyHtml(card.pinyin) : ''}</div>
-          ${actionIcons()}
-        </div>
-        <div class="face back">
-          <div class="hanzi small">${esc(card.hanzi)}</div>
-          ${showPinyinFront ? '' : `<div class="pinyin">${pyHtml(card.pinyin)}</div>`}
-          <div class="translation">${esc(card.translation)}</div>
-          ${actionIcons()}
-        </div>
+        <div class="face">${frontHtml}</div>
+        <div class="face back">${backHtml}</div>
       </div>
     </div>
+    ${pinyinBoxHtml}
     <div class="row flash-tools">
-      <button class="ghost" type="button" data-action="undo-review" ${session.last ? '' : 'disabled'}>Отменить оценку</button>
+      <button class="ghost" type="button" data-action="undo-review" ${session.last && !session.ephemeral ? '' : 'disabled'}>Отменить оценку</button>
       <button class="ghost" type="button" data-write-hanzi="${esc(card.hanzi)}">Написать иероглиф</button>
     </div>
     <div class="ratings" ${session.flipped ? '' : 'hidden'}>
@@ -848,11 +1025,7 @@ function renderQuiz() {
       </div>`;
   }
   const question = quiz.questions[quiz.index];
-  const labels = {
-    'hanzi-ru': 'Что значит этот иероглиф?',
-    'ru-hanzi': 'Какой иероглиф подходит к переводу?',
-    'hanzi-py': 'Какой пиньинь у этого иероглифа?',
-  };
+  const labels = QUIZ_PROMPTS;
   return `
     <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
     ${comboHtml()}
@@ -951,31 +1124,444 @@ function filteredWords() {
   });
 }
 
+function shareIconButton(attrs, label = 'Поделиться') {
+  return `<button class="icon-btn share-icon-btn" type="button" ${attrs} aria-label="${esc(label)}" title="${esc(label)}">${icon('share')}</button>`;
+}
+
+function sharePayloadForCard(card) {
+  if (!card) return null;
+  if (card.fresh && card.dictId) return { kind: 'word', dictId: card.dictId };
+  if (card.id && !String(card.id).startsWith('shared-') && !String(card.id).startsWith('new-')) return { kind: 'word', cardId: card.id };
+  return {
+    kind: 'word',
+    card: {
+      hanzi: card.hanzi,
+      pinyin: card.pinyin,
+      translation: card.translation || card.ru || '',
+      dictId: card.dictId || undefined,
+      example_zh: card.examples?.[0]?.zh || card.example_zh || '',
+      example_ru: card.examples?.[0]?.ru || card.example_ru || '',
+    },
+  };
+}
+
+function isWordSelected(card) {
+  return (state.wordSelected || []).includes(card.id);
+}
+
 function wordRows(cards) {
-  if (!cards.length) return '<p class="empty">Здесь пока пусто. Добавь слово или возьми его из урока.</p>';
-  return cards.map((card) => `
-    <button class="word" type="button" ${card.fresh ? 'disabled' : `data-word-detail="${esc(card.id)}"`}>
-      <span class="hanzi-sm">${esc(card.hanzi)}</span>
-      <strong>${esc(card.translation)}</strong>
-      <em>${esc(card.pinyin)}${card.fresh ? ' · новое, ещё не открывал' : ''}${card.favorite ? ' · избранное' : ''}${!card.fresh && isDue(card) ? ' · к повторению' : ''}</em>
-    </button>`).join('');
+  if (!cards.length) {
+    const empty = emptyDictionaryState({
+      query: state.wordQuery,
+      filter: state.wordFilter,
+      totalCards: state.cards.length,
+      customCards: state.cards.filter(isCustomCard).length,
+    });
+    return `
+      <p class="empty">${esc(empty.text)}</p>
+      ${empty.clear || empty.add ? `<div class="stack empty-actions">
+        ${empty.add ? `<button class="${empty.kind === 'search' ? 'ghost' : 'primary'}" type="button" data-action="add-word">${empty.kind === 'search' ? 'Добавить это слово' : '＋ Добавить слово'}</button>` : ''}
+        ${empty.add && empty.kind !== 'search' ? '<button class="ghost" type="button" data-action="bulk-import">Добавить списком</button>' : ''}
+        ${empty.clear ? `<button class="ghost" type="button" data-action="clear-word-filter">${empty.kind === 'search' ? 'Очистить поиск' : 'Показать все слова'}</button>` : ''}
+      </div>` : ''}`;
+  }
+  const selecting = Boolean(state.wordSelectMode);
+  return cards.map((card) => {
+    const selected = selecting && isWordSelected(card);
+    const shareAttrs = card.fresh && card.dictId
+      ? `data-share-dict="${esc(card.dictId)}"`
+      : `data-share-card="${esc(card.id)}"`;
+    const mainAttrs = selecting
+      ? `data-select-word="${esc(card.id)}" aria-pressed="${selected ? 'true' : 'false'}"`
+      : (card.fresh ? 'disabled' : `data-word-detail="${esc(card.id)}"`);
+    return `
+    <div class="word-row${selecting ? ' is-selecting' : ''}${selected ? ' is-selected' : ''}">
+      ${selecting ? `<span class="word-check${selected ? ' on' : ''}" aria-hidden="true">${selected ? icon('check') : ''}</span>` : ''}
+      <button class="word" type="button" ${mainAttrs}>
+        <span class="hanzi-sm">${esc(card.hanzi)}</span>
+        <strong>${esc(card.translation)}</strong>
+        <em>${esc(card.pinyin)}${card.fresh ? ' · новое, ещё не открывал' : ''}${card.favorite ? ' · избранное' : ''}${!card.fresh && isDue(card) ? ' · к повторению' : ''}</em>
+      </button>
+      ${selecting ? '' : shareIconButton(shareAttrs, `Поделиться: ${card.hanzi}`)}
+    </div>`;
+  }).join('');
+}
+
+function deckCardsFor(deck) {
+  if (!deck) return [];
+  const byId = new Map(state.cards.map((c) => [c.id, c]));
+  return (deck.cardIds || []).map((cid) => byId.get(cid)).filter(Boolean);
+}
+
+function renderTargetDeckBanner() {
+  const targetDeck = (state.decks || []).find((d) => d.targetDate && d.cardCount > 0);
+  if (!targetDeck) return '';
+  const badge = formatTargetDateBadge(targetDeck.targetDate);
+  return `
+    <div class="cram-banner-card">
+      <div>
+        <span class="target-badge">${esc(badge || 'К сроку')}</span>
+        <strong>${esc(targetDeck.title)}</strong>
+        <span>${targetDeck.cardCount} ${plural(targetDeck.cardCount, 'слово', 'слова', 'слов')} · быстрый прогон сложных</span>
+      </div>
+      <button class="primary" type="button" data-cram-deck="${esc(targetDeck.id)}">Учить</button>
+    </div>`;
+}
+
+function renderListening() {
+  const session = state.listening;
+  if (!session || !session.questions.length) {
+    const empty = emptyPracticeCopy();
+    return `
+      <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
+      <div class="summary">
+        <p class="eyebrow">на слух</p>
+        <h2>${esc(empty.title)}</h2>
+        <p class="lede">${esc(empty.text)}</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        <button class="primary" type="button" data-action="add-word">＋ Добавить слово</button>
+        <button class="ghost" type="button" data-action="start-lesson-1">Начать урок 1</button>
+      </div>`;
+  }
+  if (session.index >= session.questions.length) {
+    const total = session.questions.length;
+    const pct = Math.round((session.score / Math.max(total, 1)) * 100);
+    return `
+      <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
+      <div class="summary">
+        ${mascotImg(pct >= 70 ? 'happy' : 'support', 'mascot-figure', pct >= 70 ? 'Лаоша радуется' : 'Лаоша поддерживает')}
+        <p class="eyebrow">на слух${session.deckTitle ? ` · ${esc(session.deckTitle)}` : ''}</p>
+        <h2>${session.score} из ${total}</h2>
+        <p class="lede">${pct >= 70 ? 'Отличный слух — тоны и слова узнаются без подсказок.' : 'Спокойная тренировка: чем чаще слушаешь вслепую, тем быстрее схватывается ритм.'}</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        ${session.misses.length ? `<button class="primary" type="button" data-action="listening-retry-misses">Повторить сложные (${session.misses.length})</button>` : ''}
+        <button class="${session.misses.length ? 'ghost' : 'primary'}" type="button" data-action="start-listening">Ещё раз</button>
+        <button class="ghost" type="button" data-action="${practiceBack()}">Вернуться</button>
+      </div>`;
+  }
+  const q = session.questions[session.index];
+  const answered = session.picked != null;
+  const showWord = answered || q.revealed;
+  return `
+    <button class="back-link" type="button" data-action="${practiceBack()}">${practiceBackLabel()}</button>
+    <p class="eyebrow">на слух${session.deckTitle ? ` · ${esc(session.deckTitle)}` : ''} · ${session.index + 1} из ${session.questions.length}</p>
+    ${progressLine(session.index / session.questions.length)}
+    <div class="listen-card">
+      <div class="listen-controls">
+        <button class="primary speak-chip" type="button" data-listen-speak="1">${icon('speaker')} Послушать</button>
+        <button class="ghost speak-chip" type="button" data-listen-speak="0.65">0.65×</button>
+        ${showWord ? '' : '<button class="ghost" type="button" data-action="listen-reveal">Показать слово</button>'}
+      </div>
+      ${session.audioFallback ? '<p class="listen-fallback-note">Звук в этом браузере недоступен или выключен — можно нажать «Показать слово» и продолжить тренировку.</p>' : ''}
+      ${showWord ? `
+        <div class="listen-reveal">
+          <div class="hanzi-lg">${esc(q.hanzi)}</div>
+          <div class="pinyin">${pyHtml(q.pinyin)}</div>
+        </div>` : '<p class="listen-fallback-note">Иероглиф и пиньинь скрыты, пока ты не выберешь ответ.</p>'}
+    </div>
+    <div class="stack">
+      ${q.options.map((opt) => {
+        const cls = answered
+          ? (opt.id === q.correctId ? 'option ok' : (opt.id === session.picked ? 'option bad' : 'option'))
+          : 'option';
+        return `<button class="${cls}" type="button" data-listen-option="${esc(opt.id)}" ${answered ? 'disabled' : ''}>${esc(opt.text)}</button>`;
+      }).join('')}
+    </div>
+    ${answered ? '<button class="primary" style="margin-top:12px" type="button" data-action="listen-next">Дальше</button>' : ''}
+    <p class="desktop-kbd-hint"><kbd>1–4</kbd> ответ · <kbd>Enter</kbd> дальше</p>`;
+}
+
+function renderDeckTest() {
+  const session = state.deckTest;
+  if (!session || !session.questions.length) {
+    return `
+      <button class="back-link" type="button" data-action="back-decks">← К наборам</button>
+      <div class="summary">
+        <p class="eyebrow">контрольная</p>
+        <h2>В наборе пока нет слов</h2>
+        <p class="lede">Добавь слова в набор, чтобы пройти короткую контрольную.</p>
+      </div>`;
+  }
+  if (session.index >= session.questions.length) {
+    const total = session.questions.length;
+    const pct = Math.round((session.score / Math.max(total, 1)) * 100);
+    return `
+      <button class="back-link" type="button" data-action="back-decks">← К набору</button>
+      <div class="summary">
+        ${mascotImg(pct >= 75 ? 'happy' : 'support', 'mascot-figure', pct >= 75 ? 'Лаоша радуется' : 'Лаоша поддерживает')}
+        <p class="eyebrow">контрольная · ${esc(session.deckTitle)}</p>
+        <h2>${session.score} из ${total}</h2>
+        <p class="lede">${pct >= 75 ? 'Уверенный результат. Набор хорошо держится в памяти.' : 'Есть над чем поработать — ошибки ниже можно прогнать ещё раз.'}</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        ${session.misses.map((item) => `<div class="word"><span class="hanzi-sm">${esc(item.hanzi)}</span><strong>${esc(item.translation)}</strong><em>${esc(item.pinyin)}</em></div>`).join('') || '<p class="empty">Ошибок нет.</p>'}
+        ${session.misses.length ? `<button class="primary" type="button" data-action="deck-test-retry-misses">Повторить ошибки (${session.misses.length})</button>` : ''}
+        <button class="${session.misses.length ? 'ghost' : 'primary'}" type="button" data-action="back-decks">Вернуться к набору</button>
+      </div>`;
+  }
+  const q = session.questions[session.index];
+  const answered = session.picked != null;
+  const showWord = answered || q.revealed;
+  let stemHtml = '';
+  if (q.type === 'zh-to-ru' || q.type === 'pinyin') {
+    stemHtml = `<div class="minicheck-hanzi">${esc(q.hanzi)}</div><button class="chip speak-chip" type="button" data-speak-text="${esc(q.hanzi)}">${icon('speaker')} Послушать</button>`;
+  } else if (q.type === 'ru-to-zh') {
+    stemHtml = `<div class="translation" style="font-size:22px;font-weight:700">${esc(q.translation)}</div>`;
+  } else {
+    stemHtml = `
+      <div class="listen-controls">
+        <button class="primary speak-chip" type="button" data-speak-text="${esc(q.hanzi)}">${icon('speaker')} Послушать</button>
+        ${showWord ? '' : '<button class="ghost" type="button" data-action="deck-test-reveal">Показать слово</button>'}
+      </div>
+      ${showWord ? `<div class="listen-reveal"><div class="hanzi-lg">${esc(q.hanzi)}</div><div class="pinyin">${pyHtml(q.pinyin)}</div></div>` : ''}`;
+  }
+  return `
+    <button class="back-link" type="button" data-action="back-decks">← К набору</button>
+    <p class="eyebrow">контрольная · ${esc(session.deckTitle)} · ${session.index + 1} из ${session.questions.length}</p>
+    ${progressLine(session.index / session.questions.length)}
+    <div class="listen-card">
+      <p class="meta" style="margin:0">${esc(q.prompt)}</p>
+      ${stemHtml}
+    </div>
+    <div class="stack">
+      ${q.options.map((opt) => {
+        const cls = answered
+          ? (opt.id === q.correctId ? 'option ok' : (opt.id === session.picked ? 'option bad' : 'option'))
+          : 'option';
+        return `<button class="${cls}" type="button" data-deck-test-option="${esc(opt.id)}" ${answered ? 'disabled' : ''}>${esc(opt.text)}</button>`;
+      }).join('')}
+    </div>
+    ${answered ? '<button class="primary" style="margin-top:12px" type="button" data-action="deck-test-next">Дальше</button>' : ''}
+    <p class="desktop-kbd-hint"><kbd>1–4</kbd> ответ · <kbd>Enter</kbd> дальше</p>`;
+}
+
+function selectBarHtml() {
+  const n = (state.wordSelected || []).length;
+  return `
+    <div class="share-select-bar" role="region" aria-label="Выбранные слова">
+      <span class="share-select-count">Выбрано: ${n}</span>
+      <button class="primary" type="button" data-action="share-selected" ${n ? '' : 'disabled'}>Поделиться</button>
+      <button class="ghost" type="button" data-action="cancel-word-select">Отмена</button>
+    </div>`;
+}
+
+function renderDecksList() {
+  const decks = state.decks || [];
+  return `
+    <div class="row" style="gap:8px;margin-bottom:10px">
+      <button class="primary grow" type="button" data-action="new-deck">＋ Новый набор</button>
+    </div>
+    ${decks.length ? `<div class="deck-list">
+      ${decks.map((deck) => {
+        const targetBadge = deck.targetDate ? formatTargetDateBadge(deck.targetDate) : '';
+        return `
+        <div class="deck-card">
+          <button class="deck-card-main" type="button" data-open-deck="${esc(deck.id)}">
+            <strong>${esc(deck.title)}</strong>
+            <span>${deck.cardCount} ${plural(deck.cardCount, 'слово', 'слова', 'слов')}${targetBadge ? ` · ${esc(targetBadge)}` : ''}${deck.shareCode ? ' · есть ссылка' : ''}</span>
+          </button>
+          <div class="deck-card-actions">
+            <button class="ghost" type="button" data-study-deck="${esc(deck.id)}" ${deck.cardCount ? '' : 'disabled'}>Учить</button>
+            ${deck.cardCount ? shareIconButton(`data-share-deck="${esc(deck.id)}"`, `Поделиться набором: ${deck.title}`) : ''}
+          </div>
+        </div>`;
+      }).join('')}
+    </div>` : '<p class="empty">Пока нет наборов. Собери подборку слов к поездке, уроку или фильму — и учи её отдельно.</p>'}`;
+}
+
+function renderDeckDetail(deck) {
+  const cards = deckCardsFor(deck);
+  const targetBadge = deck.targetDate ? formatTargetDateBadge(deck.targetDate) : '';
+  return `
+    <button class="back-link" type="button" data-action="back-decks">← Все наборы</button>
+    <h2>${esc(deck.title)}</h2>
+    ${deck.description ? `<p class="lede">${esc(deck.description)}</p>` : ''}
+    <p class="meta">${cards.length} ${plural(cards.length, 'слово', 'слова', 'слов')}${targetBadge ? ` · <span class="target-badge">${esc(targetBadge)} (${esc(deck.targetDate)})</span>` : ''}${deck.shareCode ? ' · открыт по ссылке' : ''}</p>
+    <div class="deck-primary-actions">
+      <button class="primary" type="button" data-study-deck="${esc(deck.id)}" ${cards.length ? '' : 'disabled'}>Учить этот набор</button>
+      <button class="secondary" type="button" data-cram-deck="${esc(deck.id)}" ${cards.length ? '' : 'disabled'}>Выучить к завтра</button>
+    </div>
+    <div class="deck-detail-actions">
+      <button class="ghost" type="button" data-deck-test="${esc(deck.id)}" ${cards.length ? '' : 'disabled'}>Контрольная</button>
+      <button class="ghost" type="button" data-deck-listen="${esc(deck.id)}" ${cards.length ? '' : 'disabled'}>На слух</button>
+      <button class="ghost" type="button" data-deck-add-cards="${esc(deck.id)}">＋ Добавить слова</button>
+      ${cards.length > 1 ? `<button class="ghost" type="button" data-action="toggle-word-select">${state.wordSelectMode ? 'Готово' : 'Выбрать'}</button>` : ''}
+      <button class="ghost" type="button" data-share-deck="${esc(deck.id)}" ${cards.length ? '' : 'disabled'}>Поделиться набором</button>
+      <button class="ghost" type="button" data-edit-deck="${esc(deck.id)}">Изменить</button>
+      <button class="ghost" type="button" data-delete-deck="${esc(deck.id)}">Удалить набор</button>
+    </div>
+    ${cards.length ? `<div class="word-list">
+      ${cards.map((card) => {
+        const selecting = Boolean(state.wordSelectMode);
+        const selected = selecting && isWordSelected(card);
+        return `
+        <div class="deck-word-row word-row${selecting ? ' is-selecting' : ''}${selected ? ' is-selected' : ''}">
+          ${selecting ? `<span class="word-check${selected ? ' on' : ''}" aria-hidden="true">${selected ? icon('check') : ''}</span>` : ''}
+          <button class="word" type="button" ${selecting ? `data-select-word="${esc(card.id)}" aria-pressed="${selected ? 'true' : 'false'}"` : `data-word-detail="${esc(card.id)}"`}>
+            <span class="hanzi-sm">${esc(card.hanzi)}</span>
+            <strong>${esc(card.translation)}</strong>
+            <em>${esc(card.pinyin)}</em>
+          </button>
+          ${selecting ? '' : shareIconButton(`data-share-card="${esc(card.id)}"`, `Поделиться: ${card.hanzi}`)}
+          ${selecting ? '' : `<button class="ghost deck-remove-btn" type="button" data-deck-remove-card="${esc(card.id)}" data-deck-id="${esc(deck.id)}" aria-label="Убрать из набора">Убрать</button>`}
+        </div>`;
+      }).join('')}
+    </div>` : '<p class="empty">В этом наборе пока пусто. Добавь слова из своего словаря или импортируй списком.</p>'}
+    ${state.wordSelectMode ? selectBarHtml() : ''}`;
 }
 
 function renderWords() {
   const back = state.wordsFrom === 'profile' ? 'go-profile' : 'go-practice';
   const backLabel = state.wordsFrom === 'profile' ? '← К профилю' : '← К практике';
+  const activeDeck = state.wordTab === 'decks' && state.activeDeckId
+    ? (state.decks || []).find((d) => d.id === state.activeDeckId)
+    : null;
+  if (activeDeck) {
+    return renderDeckDetail(activeDeck);
+  }
+  const secFilterObj = isSecondaryFilter(state.wordFilter)
+    ? SECONDARY_DICT_FILTERS.find((item) => item.id === state.wordFilter)
+    : null;
+  const activeTab = state.wordTab === 'decks'
+    ? 'decks'
+    : (state.wordFilter === 'favorites' ? 'favorites' : (secFilterObj ? 'filters' : 'all'));
   return `
     <button class="back-link" type="button" data-action="${back}">${backLabel}</button>
     <div class="row">
       <h2 class="grow">Мой словарь</h2>
-      <button class="ghost" type="button" data-action="add-word">Добавить</button>
+      <div class="dict-head-actions">
+        <button class="ghost" type="button" data-action="bulk-import">Списком</button>
+        <button class="ghost" type="button" data-action="add-word">＋ Слово</button>
+      </div>
     </div>
-    <p class="lede">Ищи по иероглифу, пиньиню или переводу. Новое слово можно набрать без тонов.</p>
-    <input class="search" id="word-search" value="${esc(state.wordQuery)}" placeholder="你好, nihao или привет" autocomplete="off">
-    <div class="filters dict-filters">
-      ${DICTIONARY_FILTERS.map((item) => `<button class="chip ${state.wordFilter === item.id ? 'on' : ''}" type="button" data-filter="${item.id}">${esc(item.label)}</button>`).join('')}
+    <div class="dict-tabs" role="tablist" aria-label="Разделы словаря">
+      ${PRIMARY_DICT_TABS.map((tab) => {
+        const isOn = activeTab === tab.id;
+        const badge = tab.id === 'filters' && secFilterObj ? ' · 1' : '';
+        return `<button class="chip ${isOn ? 'on' : ''}" type="button" data-dict-tab="${tab.id}">${esc(tab.label)}${badge}</button>`;
+      }).join('')}
     </div>
-    <div class="word-list" id="word-list">${wordRows(filteredWords())}</div>`;
+    ${state.wordTab === 'decks' ? renderDecksList() : `
+      <input class="search" id="word-search" value="${esc(state.wordQuery)}" placeholder="你好, nihao или привет" autocomplete="off">
+      ${filteredWords().length || state.wordSelectMode ? `<div class="word-select-row">
+        <button class="link-quiet" type="button" data-action="toggle-word-select">${state.wordSelectMode ? 'Готово' : 'Выбрать'}</button>
+      </div>` : ''}
+      ${secFilterObj ? `<div class="active-filter-bar">
+        <span>Фильтр: <strong>${esc(secFilterObj.label)}</strong></span>
+        <button class="link-quiet" type="button" data-action="clear-word-filter">Сбросить</button>
+      </div>` : ''}
+      <div class="word-list" id="word-list">${wordRows(filteredWords())}</div>
+      ${state.wordSelectMode ? selectBarHtml() : ''}`}
+  `;
+}
+
+function renderMiniCheck() {
+  const mc = state.miniCheck;
+  if (!mc || !mc.pack) return renderToday();
+  const { pack, index, picked, score, done, missed } = mc;
+  if (done) {
+    return `
+      <div class="summary">
+        <p class="eyebrow">${esc(pack.title)}</p>
+        <h2>${score} из ${pack.items.length}</h2>
+        <p class="lede">${score === pack.items.length ? 'Ни одной осечки — тоны и смыслы на месте.' : 'Отличная разминка. Сложные слова можно сразу забрать в свой словарь.'}</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        ${missed.length ? `<button class="primary" type="button" data-action="minicheck-save-missed">Сохранить сложные слова (${missed.length})</button>` : ''}
+        <button class="${missed.length ? 'ghost' : 'primary'}" type="button" data-action="minicheck-save-all">Сохранить весь набор в словарь</button>
+        <button class="ghost" type="button" data-action="go-today">Открыть Лаошу</button>
+      </div>`;
+  }
+  const item = pack.items[index];
+  const answered = picked != null;
+  return `
+    <button class="back-link" type="button" data-action="go-today">← На главную</button>
+    <p class="eyebrow">${esc(pack.title)} · ${index + 1} из ${pack.items.length}</p>
+    ${progressLine(index / pack.items.length)}
+    <div class="minicheck-card">
+      <div class="minicheck-hanzi">${esc(item.hanzi)}</div>
+      <button class="chip speak-chip" type="button" data-speak-text="${esc(item.hanzi)}">${icon('speaker')} Послушать</button>
+      <p class="minicheck-prompt">${esc(item.prompt)}</p>
+      ${answered ? `<p class="minicheck-note">${esc(item.note)}</p>` : ''}
+    </div>
+    <div class="stack">
+      ${item.options.map((opt, i) => {
+        const cls = answered
+          ? (i === item.answerIndex ? 'option ok' : (i === picked ? 'option bad' : 'option'))
+          : 'option';
+        return `<button class="${cls}" type="button" data-minicheck-pick="${i}" ${answered ? 'disabled' : ''}>${esc(opt)}</button>`;
+      }).join('')}
+    </div>
+    ${answered ? `<button class="primary" style="margin-top:12px" type="button" data-action="minicheck-next">${index + 1 < pack.items.length ? 'Дальше' : 'Показать результат'}</button>` : ''}`;
+}
+
+function renderSharedDeck() {
+  const sd = state.sharedDeck;
+  if (!sd) return renderToday();
+  if (sd.loading) {
+    return '<p class="empty">Открываем…</p>';
+  }
+  if (sd.error || !sd.data) {
+    return `
+      <div class="summary">
+        <p class="eyebrow">Лаоша</p>
+        <h2>Ссылка не работает</h2>
+        <p class="lede">${esc(sd.error || 'Её отозвали или она устарела.')}</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        <button class="primary" type="button" data-action="go-today">Открыть Лаошу</button>
+      </div>`;
+  }
+  const { title, description, cards, cardCount } = sd.data;
+  const kind = sd.data.kind === 'word' || sd.data.kind === 'list' ? sd.data.kind : 'deck';
+  const saved = Boolean(sd.saved);
+  if (kind === 'word') {
+    const card = cards[0] || {};
+    return `
+      <div class="shared-word">
+        <p class="eyebrow">С тобой поделились словом</p>
+        <div class="shared-word-hero">
+          <div class="shared-word-hanzi">${esc(card.hanzi || '')}</div>
+          <div class="pinyin shared-word-pinyin">${pyHtml(card.pinyin || '')}</div>
+          <p class="shared-word-ru">${esc(card.translation || '')}</p>
+          ${card.pos ? `<p class="meta">${esc(card.pos)}</p>` : ''}
+          <button class="chip speak-chip" type="button" data-speak-text="${esc(card.hanzi || '')}">${icon('speaker')} Озвучить</button>
+          ${card.example_zh || card.example_ru ? `<div class="callout shared-word-example"><strong>Пример</strong><p>${esc(card.example_zh || '')}${card.example_zh && card.example_ru ? ' · ' : ''}${esc(card.example_ru || '')}</p></div>` : ''}
+        </div>
+        <div class="stack shared-word-actions">
+          ${saved
+            ? `<p class="share-saved-note">${sd.alreadyHad ? 'Это слово уже есть у тебя в словаре' : 'Добавлено в словарь'}</p>
+               <button class="primary" type="button" data-action="open-my-words">Открыть мой словарь</button>`
+            : '<button class="primary" type="button" data-action="clone-shared-deck">Сохранить себе в словарь</button>'}
+          <button class="ghost" type="button" data-action="study-shared-deck" ${cards.length ? '' : 'disabled'}>Повторить сейчас</button>
+          <button class="link-quiet" type="button" data-action="go-today">Открыть всю Лаошу</button>
+        </div>
+      </div>`;
+  }
+  return `
+    <button class="back-link" type="button" data-action="go-today">← На главную</button>
+    <p class="eyebrow">${kind === 'list' ? 'Подборка слов' : 'Набор карточек'} · ${cardCount} ${plural(cardCount, 'слово', 'слова', 'слов')}</p>
+    <h2>${esc(title)}</h2>
+    ${description ? `<p class="lede">${esc(description)}</p>` : ''}
+    <p class="meta">Только слова — без личных данных и заметок автора.</p>
+    <div class="stack" style="margin:14px 0">
+      ${saved
+        ? `<p class="share-saved-note">Набор сохранён</p>
+           <button class="primary" type="button" data-action="open-saved-deck">Открыть набор</button>`
+        : '<button class="primary" type="button" data-action="clone-shared-deck">Сохранить себе в словарь</button>'}
+      <button class="ghost" type="button" data-action="study-shared-deck" ${cards.length ? '' : 'disabled'}>Повторить сейчас</button>
+    </div>
+    <div class="word-list">
+      ${cards.map((card) => `
+        <div class="word shared-list-word">
+          <span class="hanzi-sm">${esc(card.hanzi)}</span>
+          <strong>${esc(card.translation)}</strong>
+          <em>${esc(card.pinyin)}${card.example_zh ? ` · ${esc(card.example_zh)}` : ''}</em>
+          <button class="icon-btn shared-speak" type="button" data-speak-text="${esc(card.hanzi)}" aria-label="Озвучить ${esc(card.hanzi)}">${icon('speaker')}</button>
+        </div>`).join('')}
+    </div>`;
 }
 
 function renderLessons() {
@@ -1291,20 +1877,82 @@ function monthCalendarHtml() {
 }
 
 function profileDisplayName(guest) {
-  const tgFirstName = String(tg?.initDataUnsafe?.user?.first_name || '').trim();
+  const tgFirstName = String(tg?.initDataUnsafe?.user?.first_name || maxApp?.initDataUnsafe?.user?.first_name || '').trim();
   if (tgFirstName) return tgFirstName;
   return guest ? 'Гость' : 'Ученик Лаоши';
+}
+
+function renderAchievementSection(stats) {
+  const learned = stats.knowledge?.mastered || stats.learned || 0;
+  const decksCount = (state.decks || []).length;
+  const practiceTotal = (stats.reviewsTotal || stats.reviewsToday || 0) + (state.listeningCount || 0);
+  const daysSet = new Set(stats.activityDays || []);
+  const dots = [];
+  const dayNames = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+  for (let i = 6; i >= 0; i -= 1) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    dots.push({ label: dayNames[d.getDay()], on: daysSet.has(iso) });
+  }
+  return `
+    <section class="settings-card profile-section">
+      <p class="eyebrow">карточка достижений</p>
+      <h3>Мой прогресс</h3>
+      <div class="achievement-card" id="achievement-card">
+        <p class="meta" style="margin:0">Без личных данных и трекеров — всё собирается прямо на устройстве.</p>
+        <div class="achievement-grid">
+          <div class="achievement-metric"><b>${stats.streak || 0}</b><span>${plural(stats.streak || 0, 'день', 'дня', 'дней')} серии</span></div>
+          <div class="achievement-metric"><b>${learned}</b><span>выучено слов</span></div>
+          <div class="achievement-metric"><b>${decksCount}</b><span>${plural(decksCount, 'набор', 'набора', 'наборов')}</span></div>
+          <div class="achievement-metric"><b>${practiceTotal}</b><span>повторений и на слух</span></div>
+        </div>
+        <p class="meta" style="margin:0 0 4px">Последние 7 дней</p>
+        <div class="habit-dots" aria-label="Привычка за 7 дней">
+          ${dots.map((d) => `<span class="habit-dot ${d.on ? 'on' : ''}">${d.label}</span>`).join('')}
+        </div>
+        <div class="achievement-actions">
+          <button class="ghost" type="button" data-action="copy-achievement">Скопировать итог</button>
+          <button class="secondary" type="button" data-action="download-achievement-png">Скачать PNG</button>
+        </div>
+      </div>
+    </section>`;
+}
+
+function renderReminderSection(user) {
+  const remOn = Boolean(user.prefs?.reminderEnabled);
+  const remTime = user.prefs?.reminderTime || DEFAULT_REMINDER_PREFS.reminderTime;
+  return `
+    <section class="settings-card profile-section">
+      <p class="eyebrow">напоминания</p>
+      <h3>Спокойный ритм</h3>
+      <div class="reminder-row">
+        <label class="toggle-switch" for="reminder-toggle">
+          <input id="reminder-toggle" type="checkbox" ${remOn ? 'checked' : ''}>
+          <span>Хочу напоминание о занятиях</span>
+        </label>
+      </div>
+      <div class="reminder-row">
+        <label for="reminder-time">Удобное время</label>
+        <select id="reminder-time" ${remOn ? '' : 'disabled'}>
+          ${REMINDER_TIME_OPTIONS.map((t) => `<option value="${t}" ${t === remTime ? 'selected' : ''}>${t}</option>`).join('')}
+        </select>
+      </div>
+      <p class="reminder-note">Настройка сохраняется только в профиле. Автоматические сообщения не отправляются, пока не подключена доставка через бота и не дано отдельное согласие.</p>
+    </section>`;
 }
 
 function renderProfile() {
   const user = state.user || {};
   const stats = state.stats || {};
-  const inTelegram = Boolean(tg?.initData);
+  const inTelegram = hostKind === 'telegram' && authedByHost;
+  const inMax = hostKind === 'max' && authedByHost;
   const themePref = readThemePref();
   const hasEmail = Boolean(user.hasEmail || user.email);
   const hasTelegram = Boolean(user.hasTelegram || user.telegramId);
-  const guest = Boolean(user.isGuest && !hasEmail && !hasTelegram);
-  const signIn = hasTelegram ? 'Telegram' : hasEmail ? 'Почта' : 'Гость';
+  const hasMax = Boolean(user.hasMax);
+  const guest = Boolean(user.isGuest && !hasEmail && !hasTelegram && !hasMax);
+  const signIn = hasTelegram ? 'Telegram' : hasMax ? 'MAX' : hasEmail ? 'Почта' : 'Гость';
   const goal = dailyGoal();
   const legalTelegram = CONTACTS.telegram.replace(/^@/, '');
   return `
@@ -1352,6 +2000,11 @@ function renderProfile() {
     <section class="settings-card profile-section">
       <p class="eyebrow">настройки обучения</p>
       <h3>Ритм и звук</h3>
+      <p class="meta">Что на главной в начале</p>
+      <div class="segment" role="group" aria-label="Цель занятий">
+        <button type="button" data-study-goal="course" class="${studyGoal() === 'custom' ? '' : 'on'}">Курс с нуля</button>
+        <button type="button" data-study-goal="custom" class="${studyGoal() === 'custom' ? 'on' : ''}">Свои слова</button>
+      </div>
       <div class="segment three" role="group" aria-label="Цель дня">
         ${[5, 10, 15].map((item) => `<button type="button" data-goal-pref="${item}" class="${goal === item ? 'on' : ''}">${item} мин</button>`).join('')}
       </div>
@@ -1367,6 +2020,8 @@ function renderProfile() {
         </span>
       </button>
     </section>
+    ${renderAchievementSection(stats)}
+    ${renderReminderSection(user)}
     <section class="settings-card profile-section">
       <p class="eyebrow">настройки приложения</p>
       <h3>Тема, помощь и аккаунт</h3>
@@ -1386,7 +2041,7 @@ function renderProfile() {
         <p>${guest
           ? 'Гостевой прогресс хранится на этом устройстве. Создай аккаунт, чтобы открыть колоду в другом браузере.'
           : 'Ты вошёл. Колода, заметки и повторения синхронизируются между устройствами.'}</p>
-        <p>${inTelegram ? 'Telegram · вход выполнен автоматически' : 'В Telegram вход происходит сам.'}</p>
+        <p>${inTelegram ? 'Telegram · вход выполнен автоматически' : inMax ? 'MAX · вход выполнен автоматически' : 'В Telegram и MAX вход происходит сам.'}</p>
       </div>
       <form id="auth-form" class="stack">
         <div class="field"><label for="email">Почта</label><input id="email" name="email" type="email" autocomplete="username" placeholder="${hasEmail ? 'Почта уже привязана' : ''}" ${hasEmail ? 'disabled' : ''}></div>
@@ -1550,15 +2205,17 @@ function renderErrors() {
 }
 
 function currentArcade() {
-  if (state.view === 'catcher') return state.game;
+  if (state.view === 'tones') return state.game;
   if (state.view === 'lanterns') return state.lanterns;
   if (state.view === 'mahjong') return state.mahjong;
   return null;
 }
 
 function leavePractice() {
+  flushTonesErrors(state.game);
+  flushMahjongErrors(state.mahjong);
   unmountHandwriting();
-  unmountCatcher();
+  unmountTones();
   unmountLanterns();
   unmountMahjong();
   view.classList.remove('game-lock');
@@ -1622,18 +2279,19 @@ function renderAssessment() {
 
 function render() {
   if (state.view !== 'write') unmountHandwriting();
-  if (state.view !== 'catcher') unmountCatcher();
+  if (state.view !== 'tones') { flushTonesErrors(state.game); unmountTones(); }
   if (state.view !== 'lanterns') unmountLanterns();
-  if (state.view !== 'mahjong') unmountMahjong();
+  if (state.view !== 'mahjong') { flushMahjongErrors(state.mahjong); unmountMahjong(); }
   const arcade = currentArcade();
   view.classList.toggle('game-lock', Boolean(arcade?.playing));
+  view.classList.toggle('has-select-bar', Boolean(state.wordSelectMode && state.view === 'words'));
   document.getElementById('brand-sub').textContent = SUB[state.view] || SUB.today;
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const nav = button.getAttribute('data-nav');
     const active = nav === state.view
       || (nav === 'today' && ['today', 'study'].includes(state.view))
-      || (nav === 'practice' && ['practice', 'review', 'quiz', 'builder', 'write', 'words', 'errors'].includes(state.view) && state.wordsFrom !== 'profile')
-      || (nav === 'games' && ['catcher', 'lanterns', 'mahjong'].includes(state.view))
+      || (nav === 'practice' && ['practice', 'review', 'quiz', 'listening', 'deckTest', 'builder', 'write', 'words', 'errors'].includes(state.view) && state.wordsFrom !== 'profile')
+      || (nav === 'games' && ['tones', 'lanterns', 'mahjong'].includes(state.view))
       || (nav === 'lessons' && ['lesson', 'lessonQuiz', 'checkpoint', 'levelTest'].includes(state.view))
       || (nav === 'profile' && state.view === 'placement')
       || (nav === 'profile' && ['faq', 'words'].includes(state.view) && state.wordsFrom === 'profile');
@@ -1648,7 +2306,7 @@ function render() {
     builder: renderBuilder,
     write: () => renderHandwriting(state.write, { esc, pyHtml }),
     games: () => renderGamesLobby(),
-    catcher: () => renderCatcher(state.game, { esc, pyHtml }),
+    tones: () => renderTones(state.game, { esc, pyHtml }),
     lanterns: () => renderLanterns(state.lanterns, { esc, pyHtml }),
     mahjong: () => renderMahjong(state.mahjong, { esc, pyHtml }),
     words: renderWords,
@@ -1661,14 +2319,19 @@ function render() {
     checkpoint: renderAssessment,
     levelTest: renderAssessment,
     placement: renderAssessment,
+    miniCheck: renderMiniCheck,
+    sharedDeck: renderSharedDeck,
+    listening: renderListening,
+    deckTest: renderDeckTest,
   };
   view.innerHTML = withHskChrome((map[state.view] || renderToday)());
   document.body.classList.toggle('has-inline-mascot', Boolean(view.querySelector('.hero-avatar, .mascot-figure, .station-mascot, .greet-avatar')));
   updateBadge();
   if (state.view === 'words') bindWords();
+  if (state.view === 'review' && state.pinyinCheck) bindPinyinCheck();
   if (state.view === 'profile') bindProfile();
   if (state.view === 'write' && state.write && !state.write.done) bindHandwriting();
-  if (state.view === 'catcher') bindCatcher();
+  if (state.view === 'tones') bindTones();
   if (state.view === 'lanterns') bindLanterns();
   if (state.view === 'mahjong') bindMahjong();
 }
@@ -1737,27 +2400,34 @@ function bindHandwriting() {
   });
 }
 
-function bindCatcher() {
+function flushTonesErrors(session) {
+  const pending = session?.pendingErrors || [];
+  if (!session) return;
+  session.pendingErrors = [];
+  for (const item of uniqueMissedWords(pending)) reportError(item, 'tones');
+}
+
+function bindTones() {
   if (!state.game) return;
   window.requestAnimationFrame(() => {
-    if (state.view !== 'catcher' || !state.game) return;
-    mountCatcher(state.game, {
+    if (state.view !== 'tones' || !state.game) return;
+    mountTones(state.game, {
       haptic,
       praise,
       speak,
-      onMistake: (item) => reportError(item, 'catcher'),
       onHud: () => {
-        if (!refreshCatcherHud(state.game, { esc, pyHtml })) render();
+        if (!refreshTonesHud(state.game, { esc, pyHtml })) render();
       },
       onOver: () => {
+        flushTonesErrors(state.game);
         reportGameRound(state.game);
         render();
       },
     });
     if (state.game.pendingStart) {
       state.game.pendingStart = false;
-      startCatcherRound(state.game);
-      refreshCatcherHud(state.game, { esc, pyHtml });
+      startTonesRound(state.game);
+      refreshTonesHud(state.game, { esc, pyHtml });
     }
   });
 }
@@ -1799,16 +2469,24 @@ function bindMahjong() {
       haptic,
       praise,
       speak,
-      onMistake: (item) => reportError(item, 'mahjong'),
+      onMistake: () => {},
       onHud: () => {
         if (!refreshMahjongHud(state.mahjong, { esc, pyHtml })) render();
       },
       onOver: () => {
+        flushMahjongErrors(state.mahjong);
         reportGameRound(state.mahjong);
         render();
       },
     });
   });
+}
+
+function flushMahjongErrors(session) {
+  const pending = session?.pendingErrors || [];
+  if (!session) return;
+  session.pendingErrors = [];
+  for (const item of uniqueMissedWords(pending)) reportError(item, 'mahjong');
 }
 
 function startWrite(level, onlyHanzi) {
@@ -1839,7 +2517,7 @@ function withMute(session) {
 function gamePoolOptions() {
   const mode = gameModeById(state.gameSetup.mode);
   return {
-    fallback: state.gameSetup.source === 'course',
+    fallback: state.gameSetup.source === 'course' || isRandomSource(state.gameSetup.source),
     hearts: mode.hearts,
     speed: mode.speed,
     duration: mode.duration,
@@ -1847,67 +2525,172 @@ function gamePoolOptions() {
   };
 }
 
+function studiedGameWordCount() {
+  return cardsForGameSource(state.cards, state.dictionary, { source: 'studied', lessons: state.lessons }).length;
+}
+
+function effectiveGameSource() {
+  const source = state.gameSetup.source;
+  if (isRandomSource(source)) return randomScopeOf(state.gameSetup.randomScope || source);
+  return source;
+}
+
 function gameCards() {
   return cardsForGameSource(state.cards, state.dictionary, {
-    source: state.gameSetup.source,
+    source: effectiveGameSource(),
     lessons: state.lessons,
     hskLevel: state.hskLevel === 3 ? 2 : state.hskLevel,
   });
 }
 
+function promptModesFor(gameId) {
+  if (gameId === 'tones' || gameId === 'catcher') return [{ id: 'listen', label: 'На слух' }, { id: 'hanzi', label: 'По иероглифу' }, { id: 'ru', label: 'По переводу' }];
+  if (gameId === 'lanterns') return [{ id: 'ru', label: 'По переводу' }, { id: 'pinyin', label: 'По пиньиню' }, { id: 'listen', label: 'На слух' }];
+  if (gameId === 'mahjong') return [{ id: 'ru', label: 'Перевод' }, { id: 'pinyin', label: 'Пиньинь' }];
+  return [{ id: 'ru', label: 'По переводу' }, { id: 'pinyin', label: 'По пиньиню' }];
+}
+
 function openGameSetup(gameId) {
   state.gameSetup.gameId = gameId;
+  if (!state.gameSetup.chosen) state.gameSetup.source = defaultGameSource(studiedGameWordCount());
+  const source = state.gameSetup.source;
+  const randomOn = isRandomSource(source);
+  const scope = randomScopeOf(state.gameSetup.randomScope || 'random-all');
+  const prompt = state.gameSetup.prompt?.[gameId] || (gameId === 'tones' ? 'listen' : 'ru');
+  const modes = promptModesFor(gameId);
+  sheetRoot.dataset.gameSetup = '1';
   openSheet('Перед стартом', `
-    <p class="lede">Выбери слова и темп раунда.</p>
+    <div class="game-setup">
     <p class="meta">Источник слов</p>
-    <div class="stack">
-      ${GAME_SOURCES.map((item) => `<button class="option ${state.gameSetup.source === item.id ? 'correct' : ''}" type="button" data-game-source="${item.id}">${esc(item.label)}</button>`).join('')}
+    <div class="setup-chips" role="group" aria-label="Источник слов">
+      ${GAME_SOURCES.map((item) => {
+        const on = item.id === 'random' ? randomOn : source === item.id;
+        return `<button class="chip ${on ? 'on' : ''}" type="button" data-game-source="${item.id}" aria-pressed="${on}">${esc(item.label)}</button>`;
+      }).join('')}
     </div>
-    <p class="meta" style="margin-top:12px">Режим</p>
-    <div class="segment three">
-      ${GAME_MODES.map((item) => `<button type="button" data-game-pace="${item.id}" class="${state.gameSetup.mode === item.id ? 'on' : ''}">${esc(item.label)}</button>`).join('')}
+    ${randomOn ? `<div class="segment three setup-scope" role="group" aria-label="Какие случайные слова">
+      ${RANDOM_SCOPES.map((item) => `<button type="button" data-random-scope="${item.id}" class="${scope === item.id ? 'on' : ''}">${esc(item.label)}</button>`).join('')}
+    </div>` : ''}
+    <div class="setup-row">
+      <div>
+        <p class="meta">Темп</p>
+        <div class="segment three">
+          ${GAME_MODES.map((item) => `<button type="button" data-game-pace="${item.id}" class="${state.gameSetup.mode === item.id ? 'on' : ''}">${esc(item.label)}</button>`).join('')}
+        </div>
+      </div>
+      <div>
+        <p class="meta">Подсказка</p>
+        <div class="segment ${modes.length === 3 ? 'three' : ''}" role="group" aria-label="Подсказка">
+          ${modes.map((item) => `<button type="button" data-setup-prompt="${item.id}" class="${prompt === item.id ? 'on' : ''}">${esc(item.label)}</button>`).join('')}
+        </div>
+      </div>
     </div>
-    <button class="primary" type="button" data-game-launch="${esc(gameId)}" style="margin-top:14px">Начать игру</button>
+    </div>
+    <div class="setup-footer">
+      <button class="primary" type="button" data-game-launch="${esc(gameId)}">Начать игру</button>
+    </div>
   `, (root) => {
+    root.querySelector('.sheet')?.classList.add('sheet-game-setup');
+    const reopen = () => {
+      closeSheet();
+      openGameSetup(gameId);
+    };
     root.querySelectorAll('[data-game-source]').forEach((button) => {
       button.addEventListener('click', () => {
-        state.gameSetup.source = button.getAttribute('data-game-source');
-        closeSheet();
-        openGameSetup(gameId);
+        const next = button.getAttribute('data-game-source');
+        state.gameSetup.chosen = true;
+        state.gameSetup.source = next === 'random' ? scope : next;
+        reopen();
+      });
+    });
+    root.querySelectorAll('[data-random-scope]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.gameSetup.randomScope = button.getAttribute('data-random-scope');
+        state.gameSetup.source = state.gameSetup.randomScope;
+        state.gameSetup.chosen = true;
+        reopen();
       });
     });
     root.querySelectorAll('[data-game-pace]').forEach((button) => {
       button.addEventListener('click', () => {
         state.gameSetup.mode = button.getAttribute('data-game-pace');
-        closeSheet();
-        openGameSetup(gameId);
+        reopen();
+      });
+    });
+    root.querySelectorAll('[data-setup-prompt]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.gameSetup.prompt = { ...(state.gameSetup.prompt || {}), [gameId]: button.getAttribute('data-setup-prompt') };
+        reopen();
       });
     });
     root.querySelector('[data-game-launch]')?.addEventListener('click', () => {
+      // user gesture: unlock Web Audio and speechSynthesis (iOS / Telegram WebView)
+      unlockAudio();
+      unlockSpeech();
       closeSheet();
-      if (gameId === 'catcher') openCatcher();
-      if (gameId === 'lanterns') openLanterns();
-      if (gameId === 'mahjong') openMahjong();
+      if (gameId === 'tones' || gameId === 'catcher') openTones({ autostart: true });
+      if (gameId === 'lanterns') openLanterns({ autostart: true });
+      if (gameId === 'mahjong') openMahjong({ autostart: true });
     });
   });
 }
 
-function openCatcher() {
-  state.game = withMute(createCatcherSession(gameCards(), state.dictionary, state.game?.promptMode || 'ru', gamePoolOptions()));
+function applyGameVoiceHint(session, assumeLoaded = false) {
+  if (!session || session.voiceHint) return;
+  const hint = gameVoiceHintOnce({ assumeLoaded });
+  if (!hint && !assumeLoaded && hasChineseVoiceSafe() === null) {
+    window.setTimeout(() => {
+      if (session.voiceHint || session.over) return;
+      applyGameVoiceHint(session, true);
+      if (session.voiceHint && state.view === 'tones' && state.game) {
+        refreshTonesHud(state.game, { esc, pyHtml });
+      } else if (session.voiceHint && ['lanterns', 'mahjong'].includes(state.view)) {
+        const slot = document.getElementById('game-teach-slot');
+        const promptBox = state.view === 'lanterns' ? document.querySelector('.game-prompt') : null;
+        if (promptBox && !promptBox.querySelector('.game-voice-hint')) {
+          promptBox.insertAdjacentHTML('beforeend', `<div class="game-voice-hint meta">${esc(session.voiceHint)}</div>`);
+        } else if (!promptBox && slot && !slot.parentElement.querySelector('.game-voice-hint')) {
+          slot.insertAdjacentHTML('afterend', `<div class="game-voice-hint meta">${esc(session.voiceHint)}</div>`);
+        }
+      }
+    }, 1800);
+  }
+  if (hint) session.voiceHint = hint;
+}
+
+function openTones({ autostart = false } = {}) {
+  flushTonesErrors(state.game);
+  state.game = withMute(createTonesSession(gameCards(), state.dictionary, state.gameSetup.prompt?.tones || state.game?.promptMode || 'listen', { ...gamePoolOptions(), modeId: state.gameSetup.mode || 'normal' }));
+  if (autostart && state.game.pool.length >= 4) {
+    state.game.playing = true;
+    state.game.pendingStart = true;
+    applyGameVoiceHint(state.game);
+  }
   dismissPraise();
-  state.view = 'catcher';
+  state.view = 'tones';
   render();
 }
 
-function openLanterns() {
-  state.lanterns = withMute(createLanternSession(gameCards(), state.dictionary, state.lanterns?.promptMode || 'ru', gamePoolOptions()));
+function openLanterns({ autostart = false } = {}) {
+  state.lanterns = withMute(createLanternSession(gameCards(), state.dictionary, state.gameSetup.prompt?.lanterns || state.lanterns?.promptMode || 'ru', gamePoolOptions()));
+  if (autostart && state.lanterns.pool.length >= 4) {
+    state.lanterns.playing = true;
+    state.lanterns.pendingStart = true;
+    applyGameVoiceHint(state.lanterns);
+  }
   dismissPraise();
   state.view = 'lanterns';
   render();
 }
 
-function openMahjong() {
-  state.mahjong = withMute(createMahjongSession(gameCards(), state.dictionary, state.mahjong?.matchMode || 'ru', gamePoolOptions()));
+function openMahjong({ autostart = false } = {}) {
+  flushMahjongErrors(state.mahjong);
+  state.mahjong = withMute(createMahjongSession(gameCards(), state.dictionary, state.gameSetup.prompt?.mahjong || state.mahjong?.matchMode || 'ru', gamePoolOptions()));
+  if (autostart && state.mahjong.pool.length >= 4) {
+    state.mahjong.playing = true;
+    state.mahjong.pendingStart = true;
+    applyGameVoiceHint(state.mahjong);
+  }
   dismissPraise();
   state.view = 'mahjong';
   render();
@@ -1922,6 +2705,26 @@ function bindWords() {
 }
 
 function bindProfile() {
+  const remToggle = document.getElementById('reminder-toggle');
+  const remTime = document.getElementById('reminder-time');
+  const saveReminderPrefs = async () => {
+    const reminderEnabled = Boolean(remToggle?.checked);
+    const reminderTime = remTime?.value || DEFAULT_REMINDER_PREFS.reminderTime;
+    const reminderTz = Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_REMINDER_PREFS.reminderTz;
+    if (remTime) remTime.disabled = !reminderEnabled;
+    try {
+      const data = await api('/api/me', {
+        method: 'PATCH',
+        body: { prefs: { reminderEnabled, reminderTime, reminderTz } },
+      });
+      if (data.user) state.user = data.user;
+      toast(reminderEnabled ? `Напоминание сохранено на ${reminderTime}` : 'Напоминания выключены');
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  remToggle?.addEventListener('change', saveReminderPrefs);
+  remTime?.addEventListener('change', saveReminderPrefs);
   const form = document.getElementById('auth-form');
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1948,9 +2751,11 @@ function closeSheet() {
   sheetRoot.hidden = true;
   sheetRoot.innerHTML = '';
   sheetRoot.onclick = null;
+  delete sheetRoot.dataset.dictId;
 }
 
 function openSheet(title, body, bind) {
+  delete sheetRoot.dataset.dictId;
   sheetRoot.hidden = false;
   sheetRoot.innerHTML = `
     <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
@@ -2034,6 +2839,399 @@ function readExamples(root) {
   })).filter((item) => item.zh || item.ru);
 }
 
+function bindPinyinCheck() {
+  const input = view.querySelector('#pinyin-check-input');
+  const btn = view.querySelector('#pinyin-check-btn');
+  if (!input || !btn || !state.review?.queue?.length) return;
+  const runCheck = () => {
+    const card = currentCard();
+    if (!card || !state.review) return;
+    state.review.pinyinInput = input.value;
+    state.review.pinyinResult = checkPinyinAnswer(input.value, card.pinyin);
+    render();
+    view.querySelector('#pinyin-check-input')?.focus({ preventScroll: true });
+  };
+  btn.addEventListener('click', runCheck);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      runCheck();
+    }
+  });
+}
+
+function filtersSheet() {
+  const customCount = state.cards.filter(isCustomCard).length;
+  const groups = [
+    { title: 'Источник', items: SECONDARY_DICT_FILTERS.filter((f) => f.group === 'source') },
+    { title: 'Статус', items: SECONDARY_DICT_FILTERS.filter((f) => f.group === 'status') },
+    { title: 'Уровень', items: SECONDARY_DICT_FILTERS.filter((f) => f.group === 'level') },
+  ];
+  openSheet('Фильтры словаря', `
+    ${groups.map((g) => `
+      <div class="filter-group">
+        <p class="filter-group-title">${esc(g.title)}</p>
+        <div class="filter-grid">
+          ${g.items.map((item) => {
+            const extra = item.id === 'custom' ? ` (${customCount})` : '';
+            return `<button class="chip ${state.wordFilter === item.id ? 'on' : ''}" type="button" data-pick-filter="${item.id}">${esc(item.label)}${extra}</button>`;
+          }).join('')}
+        </div>
+      </div>`).join('')}
+    <div class="stack" style="margin-top:8px">
+      <button class="ghost" type="button" data-pick-filter="all">Показать все слова</button>
+    </div>
+  `, (root) => {
+    root.querySelectorAll('[data-pick-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.wordTab = 'all';
+        state.activeDeckId = null;
+        state.wordFilter = btn.dataset.pickFilter;
+        closeSheet();
+        render();
+      });
+    });
+  });
+}
+
+function deckFormSheet(deck = null) {
+  openSheet(deck ? 'Изменить набор' : 'Новый набор', `
+    <div class="field">
+      <label for="deck-title">Название</label>
+      <input id="deck-title" value="${esc(deck?.title || '')}" placeholder="Например: Кафе в Хэйхэ" maxlength="80">
+    </div>
+    <div class="field">
+      <label for="deck-desc">Короткое описание (по желанию)</label>
+      <input id="deck-desc" value="${esc(deck?.description || '')}" placeholder="Фразы для заказа еды" maxlength="300">
+    </div>
+    <div class="field">
+      <label for="deck-target-date">Выучить к дате (по желанию)</label>
+      <div class="row" style="gap:8px">
+        <input id="deck-target-date" type="date" value="${esc(deck?.targetDate || '')}" style="flex:1">
+        <button class="ghost" type="button" id="deck-set-tomorrow">На завтра</button>
+      </div>
+    </div>
+    <button class="primary" type="button" id="save-deck">${deck ? 'Сохранить' : 'Создать набор'}</button>
+  `, (root) => {
+    root.querySelector('#deck-set-tomorrow')?.addEventListener('click', () => {
+      const inp = root.querySelector('#deck-target-date');
+      if (inp) inp.value = tomorrowDateIso();
+    });
+    root.querySelector('#save-deck').addEventListener('click', async () => {
+      const title = root.querySelector('#deck-title').value.trim();
+      const description = root.querySelector('#deck-desc').value.trim();
+      const targetDate = root.querySelector('#deck-target-date')?.value.trim() || null;
+      if (!title) { toast('Напиши название набора'); return; }
+      try {
+        const data = deck
+          ? await api(`/api/decks/${deck.id}`, { method: 'PATCH', body: { title, description, targetDate } })
+          : await api('/api/decks', { method: 'POST', body: { title, description, targetDate } });
+        state.decks = data.decks || state.decks;
+        if (!deck && data.deck) {
+          state.wordTab = 'decks';
+          state.activeDeckId = data.deck.id;
+          trackEvent('deck_created');
+        }
+        closeSheet();
+        toast(deck ? 'Набор обновлён' : 'Набор создан');
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+  });
+}
+
+function deckAddCardsSheet(deck) {
+  const existingIds = new Set(deck.cardIds || []);
+  const available = state.cards.filter((c) => !existingIds.has(c.id));
+  const selected = new Set();
+  openSheet('Добавить слова в набор', `
+    ${available.length ? `
+      <input class="search" id="deck-card-search" placeholder="Поиск по словарю" autocomplete="off">
+      <div class="word-list" id="deck-card-picker" style="max-height:46vh;overflow:auto;margin:10px 0"></div>
+      <button class="primary" type="button" id="deck-add-confirm">Добавить выбранные</button>
+    ` : '<p class="empty">Все слова из твоего словаря уже в этом наборе. Можно добавить новые списком.</p><button class="primary" type="button" id="deck-open-bulk">Добавить списком</button>'}
+  `, (root) => {
+    root.querySelector('#deck-open-bulk')?.addEventListener('click', () => {
+      closeSheet();
+      bulkImportSheet(deck.id);
+    });
+    const listEl = root.querySelector('#deck-card-picker');
+    const searchEl = root.querySelector('#deck-card-search');
+    const confirmBtn = root.querySelector('#deck-add-confirm');
+    if (!listEl) return;
+    const draw = () => {
+      const q = (searchEl?.value || '').trim().toLowerCase();
+      const filtered = available.filter((c) => !q || c.hanzi.includes(q) || c.translation.toLowerCase().includes(q) || c.pinyin.toLowerCase().includes(q));
+      listEl.innerHTML = filtered.map((c) => `
+        <button class="word ${selected.has(c.id) ? 'on' : ''}" type="button" data-toggle-card="${esc(c.id)}" style="${selected.has(c.id) ? 'border-color:var(--accent)' : ''}">
+          <span class="hanzi-sm">${esc(c.hanzi)}</span>
+          <strong>${esc(c.translation)}</strong>
+          <em>${esc(c.pinyin)}${selected.has(c.id) ? ' · выбрано' : ''}</em>
+        </button>`).join('') || '<p class="empty">Ничего не найдено</p>';
+      listEl.querySelectorAll('[data-toggle-card]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cid = btn.dataset.toggleCard;
+          if (selected.has(cid)) selected.delete(cid);
+          else selected.add(cid);
+          draw();
+        });
+      });
+      if (confirmBtn) confirmBtn.textContent = selected.size ? `Добавить (${selected.size})` : 'Добавить выбранные';
+    };
+    searchEl?.addEventListener('input', draw);
+    draw();
+    confirmBtn?.addEventListener('click', async () => {
+      if (!selected.size) { toast('Выбери хотя бы одно слово'); return; }
+      try {
+        const data = await api(`/api/decks/${deck.id}/cards`, { method: 'POST', body: { cardIds: [...selected] } });
+        state.decks = data.decks || state.decks;
+        closeSheet();
+        toast(`Добавлено слов: ${data.added}`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+  });
+}
+
+function bulkImportSheet(defaultDeckId = '') {
+  let rows = [];
+  openSheet('Добавить списком', `
+    <div class="word-form">
+      <p class="lede">Вставь список построчно — подойдёт любой формат: «你好 — привет», «水饺 shuǐjiǎo пельмени», таблица через Tab или просто иероглифы.</p>
+      <div class="field">
+        <label for="bulk-text">Список слов (до ${MAX_BULK_IMPORT_LINES} строк)</label>
+        <textarea id="bulk-text" rows="5" placeholder="1. 水饺 — пельмени&#10;2. 菜单 càidān меню&#10;3. 买单"></textarea>
+      </div>
+      <button class="ghost" type="button" id="bulk-parse-btn" style="width:100%;margin-bottom:10px">Разобрать список</button>
+      <div id="bulk-preview"></div>
+      <div class="field">
+        <label for="bulk-deck-select">Сложить в набор (по желанию)</label>
+        <select id="bulk-deck-select">
+          <option value="">Без набора (просто в словарь)</option>
+          <option value="__new__">＋ Создать новый набор</option>
+          ${(state.decks || []).map((d) => `<option value="${esc(d.id)}" ${d.id === defaultDeckId ? 'selected' : ''}>${esc(d.title)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field" id="bulk-new-deck-wrap" hidden>
+        <label for="bulk-new-deck-title">Название нового набора</label>
+        <input id="bulk-new-deck-title" placeholder="Например: Слова из урока 5" maxlength="80">
+      </div>
+    </div>
+    <div class="sheet-footer">
+      <button class="primary" type="button" id="bulk-submit-btn" disabled>Импортировать 0 слов</button>
+    </div>
+  `, (root) => {
+    sheetRoot.querySelector('.sheet')?.classList.add('sheet-word');
+    const textEl = root.querySelector('#bulk-text');
+    const previewEl = root.querySelector('#bulk-preview');
+    const submitBtn = root.querySelector('#bulk-submit-btn');
+    const deckSelect = root.querySelector('#bulk-deck-select');
+    const newDeckWrap = root.querySelector('#bulk-new-deck-wrap');
+    const newDeckInput = root.querySelector('#bulk-new-deck-title');
+
+    deckSelect.addEventListener('change', () => {
+      newDeckWrap.hidden = deckSelect.value !== '__new__';
+    });
+
+    const updateCount = () => {
+      const ready = rows.filter((r) => r.selected && r.hanzi.trim() && r.translation.trim()).length;
+      submitBtn.disabled = ready === 0;
+      submitBtn.textContent = `Импортировать ${ready} ${plural(ready, 'слово', 'слова', 'слов')}`;
+    };
+
+    const drawPreview = (truncated = false) => {
+      if (!rows.length) {
+        previewEl.innerHTML = '';
+        updateCount();
+        return;
+      }
+      previewEl.innerHTML = `
+        ${truncated ? `<p class="meta">Взяли первые ${MAX_BULK_IMPORT_LINES} строк.</p>` : ''}
+        <div class="bulk-preview-list">
+          ${rows.map((r, idx) => `
+            <div class="bulk-row ${r.duplicate ? 'is-dup' : ''}" data-bulk-idx="${idx}">
+              <div class="bulk-row-top">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                  <input type="checkbox" data-bulk-toggle="${idx}" ${r.selected ? 'checked' : ''}>
+                  <span>Строка ${idx + 1}</span>
+                </label>
+                <div style="display:inline-flex;gap:6px;align-items:center">
+                  ${r.duplicate ? '<span class="bulk-dup-badge">Уже в словаре</span>' : ''}
+                  <button class="link-quiet" type="button" data-bulk-remove="${idx}">Убрать</button>
+                </div>
+              </div>
+              <div class="bulk-row-fields">
+                <input data-bulk-field="hanzi" data-bulk-idx="${idx}" value="${esc(r.hanzi)}" placeholder="Иероглиф">
+                <input data-bulk-field="pinyin" data-bulk-idx="${idx}" value="${esc(r.pinyin)}" placeholder="Пиньинь">
+                <input data-bulk-field="translation" data-bulk-idx="${idx}" value="${esc(r.translation)}" placeholder="Перевод">
+              </div>
+            </div>`).join('')}
+        </div>`;
+      previewEl.querySelectorAll('[data-bulk-toggle]').forEach((cb) => {
+        cb.addEventListener('change', () => {
+          rows[Number(cb.dataset.bulkToggle)].selected = cb.checked;
+          updateCount();
+        });
+      });
+      previewEl.querySelectorAll('[data-bulk-remove]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          rows.splice(Number(btn.dataset.bulkRemove), 1);
+          drawPreview(false);
+        });
+      });
+      previewEl.querySelectorAll('[data-bulk-field]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const i = Number(inp.dataset.bulkIdx);
+          rows[i][inp.dataset.bulkField] = inp.value;
+          updateCount();
+        });
+      });
+      updateCount();
+    };
+
+    root.querySelector('#bulk-parse-btn').addEventListener('click', () => {
+      const existing = new Set(state.cards.map((c) => c.hanzi));
+      const parsed = parseBulkLines(textEl.value, { dictionary: state.allDictionary, existingHanzi: existing });
+      rows = parsed.rows;
+      if (!rows.length) {
+        toast('Не получилось найти китайские слова в тексте');
+      }
+      drawPreview(parsed.truncated);
+    });
+
+    submitBtn.addEventListener('click', async () => {
+      const items = rows
+        .filter((r) => r.selected && r.hanzi.trim() && r.translation.trim())
+        .map((r) => ({
+          hanzi: r.hanzi.trim(),
+          pinyin: r.pinyin.trim(),
+          translation: r.translation.trim(),
+          dictId: r.dictId || null,
+        }));
+      if (!items.length) return;
+      const body = { items };
+      if (deckSelect.value === '__new__') {
+        const title = newDeckInput.value.trim();
+        if (!title) { toast('Напиши название нового набора'); return; }
+        body.newDeckTitle = title;
+      } else if (deckSelect.value) {
+        body.deckId = deckSelect.value;
+      }
+      try {
+        submitBtn.disabled = true;
+        const data = await api('/api/cards/bulk', { method: 'POST', body });
+        rememberCards(data.cards);
+        state.decks = data.decks || state.decks;
+        trackEvent('bulk_import_done', bulkCountBucket(data.added));
+        if (data.deck) {
+          state.view = 'words';
+          state.wordTab = 'decks';
+          state.activeDeckId = data.deck.id;
+        }
+        closeSheet();
+        toast(`Добавлено ${data.added}${data.skipped ? `, пропущено дублей: ${data.skipped}` : ''}`);
+        render();
+      } catch (error) {
+        submitBtn.disabled = false;
+        toast(error.message);
+      }
+    });
+  });
+}
+
+async function shareByPayload(payload) {
+  if (!payload) return;
+  try {
+    const share = await api('/api/shares', { method: 'POST', body: payload });
+    trackEvent('deck_shared');
+    openUnifiedShareSheet({
+      kind: share.kind,
+      title: share.title,
+      cards: share.cards || [],
+      urls: share.urls,
+      previewText: share.previewText,
+    });
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function shareDeckSheet(deck) {
+  try {
+    const share = await api(`/api/decks/${deck.id}/share`, { method: 'POST', body: {} });
+    const decksRes = await api('/api/decks').catch(() => null);
+    if (decksRes?.decks) state.decks = decksRes.decks;
+    trackEvent('deck_shared');
+    openUnifiedShareSheet({
+      kind: 'deck',
+      title: share.title || deck.title,
+      cards: share.cards || deckCardsFor(deck),
+      urls: share.urls,
+      previewText: share.previewText || sharePreviewText({ kind: 'deck', title: deck.title, cards: deckCardsFor(deck) }),
+      deckId: deck.id,
+    }, {
+      onRevoke: async () => {
+        await api(`/api/decks/${deck.id}/share`, { method: 'DELETE' });
+        const next = await api('/api/decks').catch(() => null);
+        if (next?.decks) state.decks = next.decks;
+        toast('Ссылка отозвана');
+        render();
+      },
+    });
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function openSharedDeck(code) {
+  state.view = 'sharedDeck';
+  state.sharedDeck = { code, loading: true, data: null, error: '' };
+  render();
+  try {
+    const data = await api(`/api/share/${encodeURIComponent(code)}`);
+    state.sharedDeck = { code, loading: false, data, error: '' };
+  } catch (error) {
+    state.sharedDeck = { code, loading: false, data: null, error: error.message };
+  }
+  render();
+}
+
+function openMiniCheck(pack) {
+  state.miniCheck = { pack, index: 0, picked: null, score: 0, done: false, missed: [] };
+  state.view = 'miniCheck';
+  render();
+}
+
+async function saveMiniCheckWords(onlyMissed) {
+  const mc = state.miniCheck;
+  if (!mc?.pack) return;
+  const source = onlyMissed ? mc.missed : mc.pack.items;
+  if (!source.length) return;
+  try {
+    const data = await api('/api/cards/bulk', {
+      method: 'POST',
+      body: {
+        items: source.map((it) => ({ hanzi: it.hanzi, pinyin: it.pinyin, translation: it.translation })),
+        newDeckTitle: mc.pack.deckTitle,
+      },
+    });
+    rememberCards(data.cards);
+    state.decks = data.decks || state.decks;
+    trackEvent('bulk_import_done', bulkCountBucket(data.added));
+    toast(`Сохранено в набор «${mc.pack.deckTitle}»`);
+    state.view = 'words';
+    state.wordTab = 'decks';
+    state.activeDeckId = data.deck?.id || null;
+    render();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 function wordDetailSheet(card) {
   const example = card.examples?.[0];
   openSheet(card.hanzi, `
@@ -2045,6 +3243,7 @@ function wordDetailSheet(card) {
       ${example ? `<div class="callout"><strong>Пример</strong><p>${esc(example.zh)} · ${esc(example.ru)}</p></div>` : '<p class="empty">Примера пока нет.</p>'}
       <div class="field"><label for="detail-note">Личная заметка</label><textarea id="detail-note">${esc(card.notes || '')}</textarea></div>
       <div class="stack">
+        <button class="ghost share-detail-btn" type="button" data-share-card="${esc(card.id)}">${icon('share')} Поделиться словом</button>
         <button class="ghost" type="button" data-write-hanzi="${esc(card.hanzi)}">Написать иероглиф</button>
         <button class="ghost" type="button" data-review-one="${esc(card.id)}">Повторить</button>
         <button class="ghost" type="button" data-fav-card="${esc(card.id)}">${card.favorite ? 'Убрать из избранного' : 'В избранное'}</button>
@@ -2055,6 +3254,9 @@ function wordDetailSheet(card) {
   `, (root) => {
     root.querySelector('[data-speak-text]')?.addEventListener('click', (event) => {
       play(card.hanzi, 1, event.currentTarget);
+    });
+    root.querySelector('[data-share-card]')?.addEventListener('click', () => {
+      shareByPayload(sharePayloadForCard(card));
     });
     root.querySelector('#save-detail-note')?.addEventListener('click', async () => {
       try {
@@ -2093,27 +3295,44 @@ function wordDetailSheet(card) {
   });
 }
 
-function wordSheet(card = null) {
+function wordSheet(card = null, { prefill = '' } = {}) {
+  const hasExtras = Boolean(card && ((card.examples || []).some((item) => item.zh || item.ru) || (card.notes || '').trim()));
   openSheet(card ? 'Слово' : 'Новое слово', `
-    <p class="lede">${card ? 'Можно поправить иероглиф, пиньинь, перевод и примеры.' : 'Напиши пиньинь без тонов — Лаоша подскажет варианты. Например: ma, nihao, xie xie или ni3 hao3.'}</p>
-    ${card ? '' : `
-      <div class="field"><label for="pinyin-query">Пиньинь, цифры тонов или иероглиф</label><input id="pinyin-query" autocomplete="off" placeholder="ma"></div>
-      <div class="preview-py" id="py-preview"></div>
-      <div class="suggest" id="suggest"></div>`}
-    <div class="field"><label for="f-hanzi">Иероглиф</label><input id="f-hanzi" value="${esc(card?.hanzi || '')}"></div>
-    <div class="field"><label for="f-pinyin">Пиньинь</label><input id="f-pinyin" value="${esc(card?.pinyin || '')}"></div>
-    <div class="field"><label for="f-ru">Перевод</label><input id="f-ru" value="${esc(card?.translation || '')}"></div>
-    <p class="meta">Примеры</p>
-    ${examplesEditor(card?.examples)}
-    <div class="field"><label for="f-notes">Заметка</label><textarea id="f-notes">${esc(card?.notes || '')}</textarea></div>
-    <div class="stack">
-      <button class="primary" type="button" id="save-word">Сохранить</button>
+    ${card ? '<p class="lede">Можно поправить иероглиф, пиньинь, перевод и примеры.</p>' : ''}
+    <div class="word-form">
+      ${card ? '' : `
+        <div class="field"><label for="pinyin-query">Найди слово: пиньинь без тонов, цифры тонов или иероглиф</label><input id="pinyin-query" autocomplete="off" placeholder="Например: ma, nihao, xie xie" value="${esc(prefill)}"></div>
+        <div class="preview-py" id="py-preview"></div>
+        <div class="suggest" id="suggest"></div>`}
+      <div class="field"><label for="f-hanzi">Иероглиф</label><input id="f-hanzi" value="${esc(card?.hanzi || '')}" autocomplete="off"></div>
+      <div class="word-form-pair">
+        <div class="field"><label for="f-pinyin">Пиньинь</label><input id="f-pinyin" value="${esc(card?.pinyin || '')}" autocomplete="off"></div>
+        <div class="field"><label for="f-ru">Перевод</label><input id="f-ru" value="${esc(card?.translation || '')}" autocomplete="off"></div>
+      </div>
+      ${!card && state.decks.length ? `<div class="field"><label for="f-deck">Набор (по желанию)</label><select id="f-deck"><option value="">Без набора</option>${state.decks.map((d) => `<option value="${esc(d.id)}" ${d.id === state.activeDeckId ? 'selected' : ''}>${esc(d.title)}</option>`).join('')}</select></div>` : ''}
+      <details class="word-extra" ${hasExtras ? 'open' : ''}>
+        <summary>Примеры и заметка${hasExtras ? ' · есть' : ''}</summary>
+        <p class="meta">Примеры</p>
+        ${examplesEditor(card?.examples)}
+        <div class="field"><label for="f-notes">Заметка</label><textarea id="f-notes">${esc(card?.notes || '')}</textarea></div>
+      </details>
       ${card ? '<button class="danger" type="button" id="delete-word">Удалить из колоды</button>' : ''}
     </div>
+    <div class="sheet-footer">
+      <button class="primary" type="button" id="save-word">Сохранить</button>
+      ${card ? '' : '<button class="ghost" type="button" id="save-word-more">Сохранить и добавить ещё</button>'}
+    </div>
   `, (root) => {
+    root.querySelector('.sheet')?.classList.add('sheet-word');
     const query = root.querySelector('#pinyin-query');
     const suggest = root.querySelector('#suggest');
     const preview = root.querySelector('#py-preview');
+    let picked = null;
+    const fields = () => ({
+      hanzi: root.querySelector('#f-hanzi').value.trim(),
+      pinyin: root.querySelector('#f-pinyin').value.trim(),
+      ru: root.querySelector('#f-ru').value.trim(),
+    });
     const fill = (word) => {
       root.querySelector('#f-hanzi').value = word.hanzi;
       root.querySelector('#f-pinyin').value = word.pinyin;
@@ -2121,19 +3340,43 @@ function wordSheet(card = null) {
       const wrap = document.createElement('div');
       wrap.innerHTML = examplesEditor(word.examples);
       root.querySelector('#examples-box').replaceWith(wrap.querySelector('#examples-box'));
+      bindAddExample(root);
       root.dataset.dictId = word.id;
+      picked = { id: word.id, hanzi: word.hanzi, pinyin: word.pinyin, ru: word.ru };
+      if (suggest) suggest.innerHTML = '';
     };
+    // Если после выбора подсказки человек сам поменял иероглиф, пиньинь или перевод — это уже его слово, связь со словарём снимаем.
+    const syncDictLink = () => {
+      if (!picked) return;
+      const now = fields();
+      const same = now.hanzi === picked.hanzi && (now.pinyin === picked.pinyin || numberedToMarked(now.pinyin) === picked.pinyin) && now.ru === picked.ru;
+      if (same) root.dataset.dictId = picked.id;
+      else delete root.dataset.dictId;
+    };
+    ['#f-hanzi', '#f-pinyin', '#f-ru'].forEach((selector) => {
+      root.querySelector(selector).addEventListener('input', syncDictLink);
+    });
     const refreshSuggest = () => {
       const raw = query.value.trim();
       const marked = /[1-5]/.test(raw) ? numberedToMarked(raw) : '';
       preview.textContent = marked ? `С тонами: ${marked}` : '';
       const words = suggestWords(state.dictionary, marked || raw, 8);
       suggest.innerHTML = words.map((word) => `
-        <button type="button" data-pick="${esc(word.id)}">
-          <span class="hz">${esc(word.hanzi)}</span>
-          <span>${pyHtml(word.pinyin)}</span>
-          <span class="meta">${esc(word.ru)}</span>
-        </button>`).join('');
+        <div class="suggest-row">
+          <button type="button" data-pick="${esc(word.id)}">
+            <span class="hz">${esc(word.hanzi)}</span>
+            <span>${pyHtml(word.pinyin)}</span>
+            <span class="meta">${esc(word.ru)}</span>
+          </button>
+          ${shareIconButton(`data-share-dict="${esc(word.id)}"`, `Поделиться: ${word.hanzi}`)}
+        </div>`).join('');
+      suggest.querySelectorAll('[data-share-dict]').forEach((button) => {
+        button.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          shareByPayload({ kind: 'word', dictId: button.getAttribute('data-share-dict') });
+        });
+      });
       suggest.querySelectorAll('[data-pick]').forEach((button) => {
         button.addEventListener('click', () => {
           const word = state.dictionary.find((item) => item.id === button.getAttribute('data-pick'));
@@ -2144,18 +3387,16 @@ function wordSheet(card = null) {
       });
     };
     query?.addEventListener('input', refreshSuggest);
-    root.querySelector('#add-example').addEventListener('click', () => {
-      root.querySelector('#examples-box').insertAdjacentHTML('beforeend', `
-        <div class="example-edit" data-example>
-          <div class="field"><label>Китайский</label><input data-ex="zh"></div>
-          <div class="field"><label>Пиньинь</label><input data-ex="py"></div>
-          <div class="field"><label>Перевод</label><input data-ex="ru"></div>
-        </div>`);
-    });
+    if (query && prefill) refreshSuggest();
+    bindAddExample(root);
     root.querySelector('#f-pinyin').addEventListener('blur', (event) => {
-      if (/[1-5]/.test(event.target.value)) event.target.value = numberedToMarked(event.target.value);
+      if (/[1-5]/.test(event.target.value)) {
+        event.target.value = numberedToMarked(event.target.value);
+        syncDictLink();
+      }
     });
-    root.querySelector('#save-word').addEventListener('click', async () => {
+    const save = async (addMore) => {
+      syncDictLink();
       const payload = {
         hanzi: root.querySelector('#f-hanzi').value.trim(),
         pinyin: root.querySelector('#f-pinyin').value.trim(),
@@ -2163,20 +3404,38 @@ function wordSheet(card = null) {
         notes: root.querySelector('#f-notes').value,
         examples: readExamples(root),
         dictId: root.dataset.dictId || card?.dictId || null,
+        deckId: !card ? (root.querySelector('#f-deck')?.value || null) : null,
       };
       try {
         const data = card
           ? await api(`/api/cards/${card.id}`, { method: 'PATCH', body: payload })
           : await api('/api/cards', { method: 'POST', body: payload });
         replaceCard(data.card);
-        if (!card) rememberCards((await api('/api/cards')).cards);
+        if (!card) {
+          rememberCards((await api('/api/cards')).cards);
+          if (payload.deckId) {
+            const dRes = await api('/api/decks').catch(() => null);
+            if (dRes?.decks) state.decks = dRes.decks;
+          }
+          trackEvent('word_added', payload.dictId ? 'suggest' : 'manual');
+        }
+        if (addMore && !card) {
+          toast(`Сохранено: ${payload.hanzi}`);
+          closeSheet();
+          wordSheet(null);
+          render();
+          sheetRoot.querySelector('#pinyin-query')?.focus({ preventScroll: true });
+          return;
+        }
         closeSheet();
         toast('Слово сохранено');
         render();
       } catch (error) {
         toast(error.message);
       }
-    });
+    };
+    root.querySelector('#save-word').addEventListener('click', () => save(false));
+    root.querySelector('#save-word-more')?.addEventListener('click', () => save(true));
     root.querySelector('#delete-word')?.addEventListener('click', async () => {
       const button = root.querySelector('#delete-word');
       if (button.dataset.confirm !== '1') {
@@ -2197,6 +3456,20 @@ function wordSheet(card = null) {
   });
 }
 
+function bindAddExample(root) {
+  const button = root.querySelector('#add-example');
+  if (!button || button.dataset.bound === '1') return;
+  button.dataset.bound = '1';
+  button.addEventListener('click', () => {
+    root.querySelector('#examples-box').insertAdjacentHTML('beforeend', `
+      <div class="example-edit" data-example>
+        <div class="field"><label>Китайский</label><input data-ex="zh"></div>
+        <div class="field"><label>Пиньинь</label><input data-ex="py"></div>
+        <div class="field"><label>Перевод</label><input data-ex="ru"></div>
+      </div>`);
+  });
+}
+
 async function play(text, rate, button) {
   button?.classList.add('speaking');
   const result = await speak(text, audioRate(rate));
@@ -2206,9 +3479,23 @@ async function play(text, rate, button) {
   else if (!result.ok) toast('Не удалось прочитать. Проверь звук и попробуй ещё раз.');
 }
 
-function startReview(queueCards) {
-  const queue = (queueCards || dueCards()).slice(0, 20);
-  state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false, last: null, mode: 'review' };
+function startReview(queueCards, opts = {}) {
+  const queue = (queueCards || dueCards()).slice(0, opts.limit || 20);
+  state.review = {
+    queue,
+    flipped: false,
+    reviewed: 0,
+    goodStreak: 0,
+    finishedPraised: false,
+    last: null,
+    mode: opts.mode || 'review',
+    deckTitle: opts.deckTitle || '',
+    cramTotal: opts.mode === 'cram' ? queue.length : 0,
+    cramHard: [],
+    ephemeral: Boolean(opts.ephemeral),
+    pinyinInput: '',
+    pinyinResult: null,
+  };
   state.combo = 0;
   dismissPraise();
   if (state.view !== 'today' && state.view !== 'lesson' && state.view !== 'lessonQuiz') state.practiceFrom = state.practiceFrom || 'practice';
@@ -2219,7 +3506,7 @@ function startReview(queueCards) {
 }
 
 function startFlashcards() {
-  const queue = [...state.cards].slice(0, 30);
+  const queue = buildFlashcardQueue(state.cards);
   state.review = { queue, flipped: false, reviewed: 0, goodStreak: 0, finishedPraised: false, last: null, mode: 'flashcards' };
   state.combo = 0;
   state.practiceFrom = 'practice';
@@ -2248,6 +3535,7 @@ function quizPool() {
 
 function buildQuiz() {
   const pool = quizPool();
+  if (!pool.length) return [];
   const types = ['hanzi-ru', 'ru-hanzi', 'hanzi-py'];
   const questions = [];
   const used = new Set();
@@ -2282,6 +3570,192 @@ function buildQuiz() {
     questions.push(prepared);
   }
   return questions;
+}
+
+function startListening(sourceCards = null, deckTitle = '') {
+  const pool = Array.isArray(sourceCards) ? sourceCards : state.cards;
+  const built = buildListeningSession(pool, state.dictionary, { limit: 10 });
+  state.listening = {
+    questions: built.questions,
+    index: 0,
+    picked: null,
+    score: 0,
+    misses: [],
+    deckTitle,
+    audioFallback: false,
+  };
+  state.practiceFrom = deckTitle ? 'words' : 'practice';
+  dismissPraise();
+  state.view = 'listening';
+  render();
+  if (built.questions.length) playListeningAudio(1);
+}
+
+async function playListeningAudio(rate = 1, button = null) {
+  const session = state.listening;
+  if (!session || session.index >= session.questions.length) return;
+  const q = session.questions[session.index];
+  button?.classList.add('speaking');
+  const result = await speak(q.hanzi, audioRate(rate));
+  button?.classList.remove('speaking');
+  if (!result.ok) {
+    session.audioFallback = true;
+    render();
+  }
+}
+
+function answerListening(optionId) {
+  const session = state.listening;
+  if (!session || session.picked != null) return;
+  const q = session.questions[session.index];
+  if (!q) return;
+  session.picked = optionId;
+  q.revealed = true;
+  if (optionId === q.correctId) { session.score += 1; haptic('light'); }
+  else { session.misses.push(q); haptic('warning'); }
+  render();
+}
+
+function nextListening() {
+  const session = state.listening;
+  if (!session) return;
+  session.index += 1;
+  session.picked = null;
+  if (session.index >= session.questions.length) {
+    state.listeningCount = (state.listeningCount || 0) + session.questions.length;
+    store.set('laosha.listeningCount', String(state.listeningCount));
+    trackEvent('workout_completed', 'listening');
+    praise('session');
+  }
+  render();
+  if (session.index < session.questions.length) playListeningAudio(1);
+}
+
+function startCramDeck(deck) {
+  if (!deck) return;
+  const cards = deckCardsFor(deck);
+  if (!cards.length) { toast('В этом наборе пока нет слов'); return; }
+  const prioritized = prioritizeCramCards(cards, { limit: 25 });
+  state.practiceFrom = 'words';
+  startReview(prioritized, { mode: 'cram', deckTitle: deck.title, limit: 25 });
+}
+
+function startDeckTest(deck, onlyCards = null) {
+  if (!deck) return;
+  const cards = Array.isArray(onlyCards) ? onlyCards : deckCardsFor(deck);
+  const built = buildDeckTestSession(cards, state.cards, state.dictionary, { limit: 12 });
+  state.deckTest = {
+    deckId: deck.id,
+    deckTitle: deck.title,
+    questions: built.questions,
+    index: 0,
+    picked: null,
+    score: 0,
+    misses: [],
+  };
+  state.practiceFrom = 'words';
+  dismissPraise();
+  state.view = 'deckTest';
+  render();
+}
+
+function answerDeckTest(optionId) {
+  const session = state.deckTest;
+  if (!session || session.picked != null) return;
+  const q = session.questions[session.index];
+  if (!q) return;
+  session.picked = optionId;
+  q.revealed = true;
+  if (optionId === q.correctId) { session.score += 1; haptic('light'); }
+  else { session.misses.push(q); haptic('warning'); }
+  render();
+}
+
+function nextDeckTest() {
+  const session = state.deckTest;
+  if (!session) return;
+  session.index += 1;
+  session.picked = null;
+  if (session.index >= session.questions.length) {
+    trackEvent('workout_completed', 'deck_test');
+    praise('session');
+  }
+  render();
+}
+
+function achievementSummaryText() {
+  const stats = state.stats || {};
+  const learned = stats.knowledge?.mastered || stats.learned || 0;
+  const decksCount = (state.decks || []).length;
+  const practiceTotal = (stats.reviewsTotal || stats.reviewsToday || 0) + (state.listeningCount || 0);
+  return [
+    'Лаоша — мой прогресс в китайском:',
+    `• Серия: ${stats.streak || 0} ${plural(stats.streak || 0, 'день', 'дня', 'дней')}`,
+    `• Освоено слов: ${learned}`,
+    `• Наборов: ${decksCount}`,
+    `• Повторений и на слух: ${practiceTotal}`,
+  ].join('\n');
+}
+
+function downloadAchievementPng() {
+  const stats = state.stats || {};
+  const learned = stats.knowledge?.mastered || stats.learned || 0;
+  const decksCount = (state.decks || []).length;
+  const practiceTotal = (stats.reviewsTotal || stats.reviewsToday || 0) + (state.listeningCount || 0);
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const canvas = document.createElement('canvas');
+  canvas.width = 720;
+  canvas.height = 420;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) { toast('Не удалось создать картинку'); return; }
+  ctx.fillStyle = isLight ? '#F8F6F0' : '#111318';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = isLight ? '#DDD9D0' : '#262A32';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+  ctx.fillStyle = isLight ? '#C83F32' : '#EF6250';
+  ctx.font = '600 16px Manrope, system-ui, sans-serif';
+  ctx.fillText('ЛАОША · КИТАЙСКИЙ БЕЗ СПЕШКИ', 48, 68);
+  ctx.fillStyle = isLight ? '#202124' : '#F6F4EE';
+  ctx.font = '700 32px Manrope, system-ui, sans-serif';
+  ctx.fillText('Мои достижения', 48, 114);
+  const metrics = [
+    { val: String(stats.streak || 0), label: plural(stats.streak || 0, 'день серии', 'дня серии', 'дней серии') },
+    { val: String(learned), label: 'выучено слов' },
+    { val: String(decksCount), label: plural(decksCount, 'набор слов', 'набора слов', 'наборов слов') },
+    { val: String(practiceTotal), label: 'повторений и на слух' },
+  ];
+  metrics.forEach((m, i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const x = 48 + col * 320;
+    const y = 154 + row * 108;
+    ctx.fillStyle = isLight ? '#FFFFFF' : '#1C1F26';
+    ctx.fillRect(x, y, 296, 88);
+    ctx.strokeStyle = isLight ? '#EAE7DF' : '#2E333E';
+    ctx.strokeRect(x, y, 296, 88);
+    ctx.fillStyle = isLight ? '#202124' : '#F6F4EE';
+    ctx.font = '700 30px Manrope, system-ui, sans-serif';
+    ctx.fillText(m.val, x + 20, y + 44);
+    ctx.fillStyle = isLight ? '#63666D' : '#B2B7C1';
+    ctx.font = '500 15px Manrope, system-ui, sans-serif';
+    ctx.fillText(m.label, x + 20, y + 70);
+  });
+  ctx.fillStyle = isLight ? '#63666D' : '#8B92A0';
+  ctx.font = '500 13px Manrope, system-ui, sans-serif';
+  ctx.fillText('Собрано локально в приложении «Лаоша»', 48, 382);
+  canvas.toBlob((blob) => {
+    if (!blob) { toast('Не удалось сохранить PNG'); return; }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'laosha-progress.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast('Карточка сохранена в PNG');
+  }, 'image/png');
 }
 
 function startQuiz(reviewMisses = false) {
@@ -2383,6 +3857,18 @@ async function rateCard(rating) {
   const session = state.review;
   const card = currentCard();
   if (!session || !card || !session.flipped) return;
+  if (session.ephemeral) {
+    session.queue.shift();
+    session.reviewed += 1;
+    session.flipped = false;
+    session.pinyinInput = '';
+    session.pinyinResult = null;
+    if (rating === 'again') {
+      session.queue.splice(Math.min(2, session.queue.length), 0, card);
+    }
+    render();
+    return;
+  }
   try {
     const snapshot = { ...card, queue: [...session.queue], reviewed: session.reviewed };
     const data = await api(`/api/cards/${card.id}/review`, { method: 'POST', body: { rating } });
@@ -2392,6 +3878,21 @@ async function rateCard(rating) {
     session.queue.shift();
     session.reviewed += 1;
     session.flipped = false;
+    session.pinyinInput = '';
+    session.pinyinResult = null;
+    if (store.get('laosha.firstReviewLogged') !== '1') {
+      store.set('laosha.firstReviewLogged', '1');
+      trackEvent('first_review_done');
+    }
+    if (session.mode === 'cram' && (rating === 'again' || rating === 'hard')) {
+      session.cramHard = session.cramHard || [];
+      if (!session.cramHard.some((item) => item.id === card.id)) {
+        session.cramHard.push(data.card || card);
+      }
+    }
+    if (!session.queue.length) {
+      trackEvent('workout_completed', session.mode === 'cram' ? 'cram' : (session.deckTitle ? 'deck' : 'review'));
+    }
     if (rating === 'again') {
       const insertAt = Math.min(2, session.queue.length);
       session.queue.splice(insertAt, 0, data.card);
@@ -2531,6 +4032,276 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (target.dataset.reviewDir) {
+    setReviewDirection(target.dataset.reviewDir);
+    render();
+    return;
+  }
+  if (target.dataset.action === 'toggle-pinyin-check') {
+    setPinyinCheck(!state.pinyinCheck);
+    if (state.review) {
+      state.review.pinyinInput = '';
+      state.review.pinyinResult = null;
+    }
+    render();
+    return;
+  }
+  if (target.dataset.dictTab) {
+    const tab = target.dataset.dictTab;
+    if (tab === 'filters') {
+      filtersSheet();
+      return;
+    }
+    if (tab === 'decks') {
+      state.wordTab = 'decks';
+      state.activeDeckId = null;
+    } else if (tab === 'favorites') {
+      state.wordTab = 'favorites';
+      state.activeDeckId = null;
+      state.wordFilter = 'favorites';
+    } else {
+      state.wordTab = 'all';
+      state.activeDeckId = null;
+      state.wordFilter = 'all';
+    }
+    render();
+    return;
+  }
+  if (target.dataset.action === 'bulk-import') {
+    bulkImportSheet(state.activeDeckId || '');
+    return;
+  }
+  if (target.dataset.action === 'new-deck') {
+    deckFormSheet(null);
+    return;
+  }
+  if (target.dataset.action === 'back-decks') {
+    state.wordTab = 'decks';
+    state.activeDeckId = null;
+    render();
+    return;
+  }
+  if (target.dataset.openDeck) {
+    state.wordTab = 'decks';
+    state.activeDeckId = target.dataset.openDeck;
+    render();
+    return;
+  }
+  if (target.dataset.studyDeck) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.studyDeck);
+    if (!deck) return;
+    const cards = deckCardsFor(deck);
+    if (!cards.length) { toast('В этом наборе пока нет слов'); return; }
+    state.practiceFrom = 'practice';
+    startReview(cards, { deckTitle: deck.title, mode: 'deck', limit: cards.length });
+    return;
+  }
+  if (target.dataset.deckAddCards) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.deckAddCards);
+    if (deck) deckAddCardsSheet(deck);
+    return;
+  }
+  if (target.dataset.shareCard) {
+    const card = state.cards.find((item) => item.id === target.dataset.shareCard)
+      || filteredWords().find((item) => item.id === target.dataset.shareCard);
+    if (card) shareByPayload(sharePayloadForCard(card));
+    return;
+  }
+  if (target.dataset.shareDict) {
+    shareByPayload({ kind: 'word', dictId: target.dataset.shareDict });
+    return;
+  }
+  if (target.dataset.shareCurrent) {
+    const card = currentCard();
+    if (card) shareByPayload(sharePayloadForCard(card));
+    return;
+  }
+  if (target.dataset.shareWrite) {
+    const item = state.write?.items?.[state.write.index];
+    if (item) {
+      const owned = state.cards.find((card) => card.hanzi === item.hanzi);
+      shareByPayload(owned ? sharePayloadForCard(owned) : {
+        kind: 'word',
+        card: { hanzi: item.hanzi, pinyin: item.pinyin, translation: item.translation },
+      });
+    }
+    return;
+  }
+  if (target.dataset.selectWord) {
+    const id = target.dataset.selectWord;
+    const list = new Set(state.wordSelected || []);
+    if (list.has(id)) list.delete(id);
+    else list.add(id);
+    state.wordSelected = [...list];
+    render();
+    return;
+  }
+  if (target.dataset.action === 'toggle-word-select') {
+    state.wordSelectMode = !state.wordSelectMode;
+    if (!state.wordSelectMode) state.wordSelected = [];
+    render();
+    return;
+  }
+  if (target.dataset.action === 'cancel-word-select') {
+    state.wordSelectMode = false;
+    state.wordSelected = [];
+    render();
+    return;
+  }
+  if (target.dataset.action === 'share-selected') {
+    const ids = state.wordSelected || [];
+    if (!ids.length) return;
+    const visible = filteredWords();
+    const byId = new Map([...state.cards, ...visible].map((card) => [card.id, card]));
+    const chosen = ids.map((id) => byId.get(id)).filter(Boolean);
+    const cardIds = [];
+    const dictIds = [];
+    const cards = [];
+    for (const card of chosen) {
+      if (card.fresh && card.dictId) dictIds.push(card.dictId);
+      else if (card.id && !String(card.id).startsWith('new-')) cardIds.push(card.id);
+      else cards.push({ hanzi: card.hanzi, pinyin: card.pinyin, translation: card.translation });
+    }
+    const kind = chosen.length === 1 ? 'word' : 'list';
+    shareByPayload({
+      kind,
+      title: kind === 'list' ? defaultListTitle(chosen.length) : undefined,
+      cardIds,
+      dictIds,
+      cards,
+    }).then(() => {
+      state.wordSelectMode = false;
+      state.wordSelected = [];
+      render();
+    });
+    return;
+  }
+  if (target.dataset.action === 'open-my-words') {
+    state.view = 'words';
+    state.wordTab = 'all';
+    state.activeDeckId = null;
+    render();
+    return;
+  }
+  if (target.dataset.action === 'open-saved-deck') {
+    state.view = 'words';
+    state.wordTab = 'decks';
+    state.activeDeckId = state.sharedDeck?.savedDeckId || null;
+    render();
+    return;
+  }
+  if (target.dataset.shareDeck) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.shareDeck);
+    if (deck) shareDeckSheet(deck);
+    return;
+  }
+  if (target.dataset.editDeck) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.editDeck);
+    if (deck) deckFormSheet(deck);
+    return;
+  }
+  if (target.dataset.deleteDeck) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.deleteDeck);
+    if (!deck) return;
+    if (target.dataset.confirm !== '1') {
+      target.dataset.confirm = '1';
+      target.textContent = 'Точно удалить?';
+      return;
+    }
+    try {
+      const data = await api(`/api/decks/${deck.id}`, { method: 'DELETE' });
+      state.decks = data.decks || [];
+      state.activeDeckId = null;
+      toast('Набор удалён — слова остались в словаре');
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.deckRemoveCard && target.dataset.deckId) {
+    try {
+      const data = await api(`/api/decks/${target.dataset.deckId}/cards/${target.dataset.deckRemoveCard}`, { method: 'DELETE' });
+      state.decks = data.decks || state.decks;
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.minicheckPick != null && state.miniCheck && state.miniCheck.picked == null) {
+    const idx = Number(target.dataset.minicheckPick);
+    const item = state.miniCheck.pack.items[state.miniCheck.index];
+    state.miniCheck.picked = idx;
+    if (idx === item.answerIndex) {
+      state.miniCheck.score += 1;
+      haptic('light');
+    } else {
+      state.miniCheck.missed.push(item);
+      haptic('warning');
+    }
+    render();
+    return;
+  }
+  if (target.dataset.action === 'minicheck-next' && state.miniCheck) {
+    if (state.miniCheck.index + 1 < state.miniCheck.pack.items.length) {
+      state.miniCheck.index += 1;
+      state.miniCheck.picked = null;
+    } else {
+      state.miniCheck.done = true;
+      trackEvent('deeplink_completed', state.miniCheck.pack.slug);
+    }
+    render();
+    return;
+  }
+  if (target.dataset.action === 'minicheck-save-missed') {
+    await saveMiniCheckWords(true);
+    return;
+  }
+  if (target.dataset.action === 'minicheck-save-all') {
+    await saveMiniCheckWords(false);
+    return;
+  }
+  if (target.dataset.action === 'clone-shared-deck' && state.sharedDeck?.code) {
+    try {
+      const data = await api(`/api/share/${encodeURIComponent(state.sharedDeck.code)}/clone`, { method: 'POST', body: {} });
+      rememberCards(data.cards);
+      state.decks = data.decks || state.decks;
+      trackEvent('deck_cloned');
+      if (data.kind === 'word') {
+        state.sharedDeck = { ...state.sharedDeck, saved: true, alreadyHad: Boolean(data.alreadyHad) };
+        toast(data.alreadyHad ? 'Это слово уже есть у тебя в словаре' : 'Добавлено в словарь');
+        render();
+        return;
+      }
+      toast(`Набор сохранён: +${data.added} ${plural(data.added, 'слово', 'слова', 'слов')}`);
+      state.sharedDeck = { ...state.sharedDeck, saved: true, savedDeckId: data.deck?.id || null };
+      state.view = 'words';
+      state.wordTab = 'decks';
+      state.activeDeckId = data.deck?.id || null;
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  if (target.dataset.action === 'study-shared-deck' && state.sharedDeck?.data?.cards?.length) {
+    const cards = state.sharedDeck.data.cards.map((c, idx) => ({
+      id: `shared-${idx}`,
+      hanzi: c.hanzi,
+      pinyin: c.pinyin,
+      translation: c.translation,
+      examples: c.example_zh || c.example_ru ? [{ zh: c.example_zh || '', ru: c.example_ru || '' }] : [],
+      ease: 2.5,
+      repetitions: 0,
+      intervalDays: 0,
+      lapses: 0,
+      favorite: false,
+    }));
+    state.practiceFrom = 'today';
+    startReview(cards, { deckTitle: state.sharedDeck.data.title, mode: 'deck', limit: cards.length, ephemeral: true });
+    return;
+  }
   if (target.dataset.action === 'go-study') {
     dismissPraise();
     leavePractice();
@@ -2549,6 +4320,7 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'open-words') {
     state.wordsFrom = state.view === 'profile' ? 'profile' : 'practice';
+    state.activeDeckId = null;
     state.view = 'words';
     render();
     return;
@@ -2793,7 +4565,30 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.action === 'finish-review') {
-    state.review = { ...(state.review || {}), queue: [], reviewed: state.review?.reviewed || 0 };
+    const session = state.review || { queue: [], reviewed: 0 };
+    state.review = {
+      ...session,
+      parked: [...(session.queue || [])],
+      stoppedEarly: (session.queue || []).length > 0,
+      queue: [],
+      reviewed: session.reviewed || 0,
+    };
+    render();
+    return;
+  }
+  if (target.dataset.action === 'continue-review') {
+    const session = state.review;
+    if (session?.parked?.length) {
+      state.review = { ...session, queue: [...session.parked], parked: [], stoppedEarly: false, flipped: false };
+      render();
+    } else {
+      startReview();
+    }
+    return;
+  }
+  if (target.dataset.action === 'clear-word-filter') {
+    state.wordQuery = '';
+    state.wordFilter = 'all';
     render();
     return;
   }
@@ -2807,6 +4602,7 @@ view.addEventListener('click', async (event) => {
       state.review.reviewed = last.reviewed;
       state.review.flipped = true;
       state.review.last = null;
+      state.review.stoppedEarly = false;
       render();
     } catch (error) {
       toast(error.message);
@@ -2841,12 +4637,36 @@ view.addEventListener('click', async (event) => {
     startWrite('memory');
     return;
   }
+  if (target.dataset.action === 'game-random-source') {
+    state.gameSetup.source = 'random-all';
+    state.gameSetup.randomScope = 'random-all';
+    state.gameSetup.chosen = true;
+    if (state.view === 'tones') openTones({ autostart: true });
+    else if (state.view === 'lanterns') openLanterns({ autostart: true });
+    else if (state.view === 'mahjong') openMahjong({ autostart: true });
+    return;
+  }
+  if (target.dataset.action === 'game-listen-replay') {
+    unlockAudio();
+    const targetWord = state.view === 'tones' ? state.game?.current : state.lanterns?.target;
+    if (targetWord?.hanzi) speak(targetWord.hanzi, state.view === 'tones' ? 0.96 : 1);
+    return;
+  }
   if (target.dataset.practiceScope) {
+    if (['tones', 'lanterns', 'mahjong'].includes(state.view) && target.dataset.practiceScope === 'free') {
+      state.gameSetup.source = 'random-all';
+      state.gameSetup.randomScope = 'random-all';
+      state.gameSetup.chosen = true;
+      if (state.view === 'tones') openTones({ autostart: true });
+      else if (state.view === 'lanterns') openLanterns({ autostart: true });
+      else openMahjong({ autostart: true });
+      return;
+    }
     setPracticeScope(target.dataset.practiceScope);
     if (state.view === 'quiz') startQuiz();
     else if (state.view === 'builder') startBuilder(state.builder?.lessonId || 'open');
     else if (state.view === 'write') startWrite();
-    else if (state.view === 'catcher') openCatcher();
+    else if (state.view === 'tones') openTones();
     else if (state.view === 'lanterns') openLanterns();
     else if (state.view === 'mahjong') openMahjong();
     else render();
@@ -2860,8 +4680,8 @@ view.addEventListener('click', async (event) => {
     startWrite();
     return;
   }
-  if (target.dataset.action === 'open-catcher') {
-    openGameSetup('catcher');
+  if (target.dataset.action === 'open-tones' || target.dataset.action === 'open-catcher') {
+    openGameSetup('tones');
     return;
   }
   if (target.dataset.action === 'open-lanterns') {
@@ -2882,6 +4702,7 @@ view.addEventListener('click', async (event) => {
   if (target.dataset.action === 'toggle-mute') {
     unlockAudio();
     const muted = toggleMuted();
+    if (muted) cancelSpeech();
     if (state.game) state.game.muted = muted;
     if (state.lanterns) state.lanterns.muted = muted;
     if (state.mahjong) state.mahjong.muted = muted;
@@ -2913,24 +4734,32 @@ view.addEventListener('click', async (event) => {
     render();
     return;
   }
-  if (target.dataset.gameMode && state.view === 'catcher' && state.game) {
-    state.game.promptMode = target.dataset.gameMode === 'pinyin' ? 'pinyin' : 'ru';
+  if (target.dataset.gameMode && state.view === 'tones' && state.game) {
+    const mode = target.dataset.gameMode;
+    state.game.promptMode = mode === 'hanzi' || mode === 'ru' ? mode : 'listen';
+    state.gameSetup.prompt = { ...(state.gameSetup.prompt || {}), tones: state.game.promptMode };
     render();
     return;
   }
   if (target.dataset.gameMode && state.view === 'lanterns' && state.lanterns) {
-    state.lanterns.promptMode = target.dataset.gameMode === 'pinyin' ? 'pinyin' : 'ru';
+    const mode = target.dataset.gameMode;
+    state.lanterns.promptMode = mode === 'pinyin' || mode === 'listen' ? mode : 'ru';
+    state.gameSetup.prompt = { ...(state.gameSetup.prompt || {}), lanterns: state.lanterns.promptMode };
     render();
     return;
   }
   if (target.dataset.gameMode && state.view === 'mahjong' && state.mahjong) {
     state.mahjong.matchMode = target.dataset.gameMode === 'pinyin' ? 'pinyin' : 'ru';
+    state.gameSetup.prompt = { ...(state.gameSetup.prompt || {}), mahjong: state.mahjong.matchMode };
     render();
     return;
   }
   if (target.dataset.action === 'game-start') {
     const arcade = currentArcade();
     if (!arcade) return;
+    unlockAudio();
+    unlockSpeech();
+    applyGameVoiceHint(arcade);
     arcade.playing = true;
     arcade.over = false;
     arcade.pendingStart = true;
@@ -2976,6 +4805,18 @@ view.addEventListener('click', async (event) => {
     }
     return;
   }
+  if (target.dataset.studyGoal) {
+    const goal = target.dataset.studyGoal === 'custom' ? 'custom' : 'course';
+    store.set('laosha.studyGoal', goal);
+    try {
+      const data = await api('/api/me', { method: 'PATCH', body: { prefs: { studyGoal: goal } } });
+      state.user = data.user;
+    } catch {
+      if (state.user?.prefs) state.user.prefs.studyGoal = goal;
+    }
+    render();
+    return;
+  }
   if (target.dataset.action === 'toggle-sfx') {
     const muted = toggleMuted();
     api('/api/me', { method: 'PATCH', body: { prefs: { sfx: !muted } } }).catch(() => {});
@@ -2995,14 +4836,17 @@ view.addEventListener('click', async (event) => {
               chineseLevel: result.chineseLevel,
               dailyGoal: result.dailyGoal,
               firstWordLearned: result.firstWordLearned,
+              studyGoal: result.studyGoal,
             },
           });
           state.user = data.user;
           rememberCards(data.cards);
           state.stats = data.stats;
         } catch { /* replay still closes */ }
+        if (result.studyGoal) store.set('laosha.studyGoal', result.studyGoal);
         state.view = 'today';
         render();
+        if (result.studyGoal === 'custom' && !result.skipped) wordSheet();
       },
     });
     return;
@@ -3013,7 +4857,8 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.action === 'add-word') {
-    wordSheet();
+    const prefill = state.view === 'words' ? state.wordQuery.trim() : '';
+    wordSheet(null, { prefill });
     return;
   }
   if (target.dataset.filter) {
@@ -3212,6 +5057,77 @@ view.addEventListener('click', async (event) => {
     nextQuiz();
     return;
   }
+  if (target.dataset.action === 'start-listening') {
+    startListening();
+    return;
+  }
+  if (target.dataset.action === 'listening-retry-misses' && state.listening?.misses?.length) {
+    startListening(state.listening.misses, state.listening.deckTitle);
+    return;
+  }
+  if (target.dataset.listenSpeak) {
+    playListeningAudio(Number(target.dataset.listenSpeak), target);
+    return;
+  }
+  if (target.dataset.action === 'listen-reveal' && state.listening) {
+    const q = state.listening.questions[state.listening.index];
+    if (q) { q.revealed = true; render(); }
+    return;
+  }
+  if (target.dataset.listenOption) {
+    answerListening(target.dataset.listenOption);
+    return;
+  }
+  if (target.dataset.action === 'listen-next') {
+    nextListening();
+    return;
+  }
+  if (target.dataset.cramDeck) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.cramDeck);
+    if (deck) startCramDeck(deck);
+    return;
+  }
+  if (target.dataset.action === 'cram-retry-hard' && state.review?.cramHard?.length) {
+    startReview(state.review.cramHard, { mode: 'cram', deckTitle: state.review.deckTitle, limit: 25 });
+    return;
+  }
+  if (target.dataset.deckListen) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.deckListen);
+    if (deck) startListening(deckCardsFor(deck), deck.title);
+    return;
+  }
+  if (target.dataset.deckTest) {
+    const deck = (state.decks || []).find((d) => d.id === target.dataset.deckTest);
+    if (deck) startDeckTest(deck);
+    return;
+  }
+  if (target.dataset.deckTestOption) {
+    answerDeckTest(target.dataset.deckTestOption);
+    return;
+  }
+  if (target.dataset.action === 'deck-test-reveal' && state.deckTest) {
+    const q = state.deckTest.questions[state.deckTest.index];
+    if (q) { q.revealed = true; render(); }
+    return;
+  }
+  if (target.dataset.action === 'deck-test-next') {
+    nextDeckTest();
+    return;
+  }
+  if (target.dataset.action === 'deck-test-retry-misses' && state.deckTest?.misses?.length) {
+    const deck = (state.decks || []).find((d) => d.id === state.deckTest.deckId) || { id: state.deckTest.deckId, title: state.deckTest.deckTitle };
+    startDeckTest(deck, state.deckTest.misses);
+    return;
+  }
+  if (target.dataset.action === 'copy-achievement') {
+    const text = achievementSummaryText();
+    navigator.clipboard?.writeText(text).then(() => toast('Итог скопирован')).catch(() => toast(text));
+    return;
+  }
+  if (target.dataset.action === 'download-achievement-png') {
+    downloadAchievementPng();
+    return;
+  }
   if (target.dataset.builderLesson) {
     state.builder = dealSentence(target.dataset.builderLesson, state.builder?.sentence?.id);
     render();
@@ -3277,7 +5193,7 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'logout') {
     try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch { /* session may already be gone */ }
-    localStorage.removeItem('laosha.token');
+    store.remove('laosha.token');
     state.token = '';
     const guest = await api('/api/auth/guest', { method: 'POST', body: {} });
     saveToken(guest.token);
@@ -3323,23 +5239,80 @@ document.querySelector('.tabbar').addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
+  const sheetOpen = !sheetRoot.hidden;
+  const quizAnswered = state.view === 'quiz'
+    ? state.quiz?.picked != null
+    : state.view === 'listening'
+      ? state.listening?.picked != null
+      : state.view === 'deckTest'
+        ? state.deckTest?.picked != null
+        : false;
+  const cmd = resolveShortcut(event, {
+    view: state.view,
+    sheetOpen,
+    reviewFlipped: Boolean(state.review?.flipped),
+    hasQueue: Boolean(state.review?.queue?.length),
+    answered: quizAnswered,
+  });
+  if (!cmd) return;
+  if (cmd.action === 'close-overlay') {
     closeSheet();
     closeTour();
     return;
   }
-  if (event.target.matches('input, textarea')) return;
-  if (['catcher', 'lanterns', 'mahjong'].includes(state.view)) return;
-  if (state.view !== 'review' || !state.review) return;
-  if (event.code === 'Space') {
+  if (cmd.action === 'focus-search') {
     event.preventDefault();
-    if (!state.review.queue.length) return;
+    closeSheet();
+    state.view = 'words';
+    state.wordTab = 'all';
+    state.activeDeckId = null;
+    state.wordsFrom = 'practice';
+    render();
+    const searchInput = document.getElementById('word-search');
+    searchInput?.focus();
+    searchInput?.select?.();
+    return;
+  }
+  if (cmd.action === 'submit-sheet') {
+    event.preventDefault();
+    const submitBtn = sheetRoot.querySelector('button[type="submit"], #save-deck, #bulk-import-submit, #deck-add-confirm');
+    submitBtn?.click();
+    return;
+  }
+  if (cmd.action === 'flip-card' && state.review?.queue?.length) {
+    event.preventDefault();
     state.review.flipped = !state.review.flipped;
     render();
+    return;
   }
-  if (!state.review.flipped) return;
-  const map = { 1: 'again', 2: 'hard', 3: 'good', 4: 'easy' };
-  if (map[event.key]) rateCard(map[event.key]);
+  if (cmd.action === 'rate' && state.review?.flipped) {
+    event.preventDefault();
+    rateCard(cmd.rating);
+    return;
+  }
+  if (cmd.action === 'next-question') {
+    event.preventDefault();
+    if (state.view === 'quiz') nextQuiz();
+    else if (state.view === 'listening') nextListening();
+    else if (state.view === 'deckTest') nextDeckTest();
+    return;
+  }
+  if (cmd.action === 'pick-option') {
+    event.preventDefault();
+    if (state.view === 'quiz' && state.quiz) {
+      const q = state.quiz.questions[state.quiz.index];
+      const opt = q?.options?.[cmd.index];
+      if (opt) answerQuiz(opt.id);
+    } else if (state.view === 'listening' && state.listening) {
+      const q = state.listening.questions[state.listening.index];
+      const opt = q?.options?.[cmd.index];
+      if (opt) answerListening(opt.id);
+    } else if (state.view === 'deckTest' && state.deckTest) {
+      const q = state.deckTest.questions[state.deckTest.index];
+      const opt = q?.options?.[cmd.index];
+      if (opt) answerDeckTest(opt.id);
+    }
+  }
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -3350,9 +5323,18 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-function setupTelegram() {
+let authedByHost = false;
+
+function setupHost() {
   applyTheme(readTheme(), tg);
   watchSystemTheme(tg);
+  if (maxApp) {
+    try {
+      maxApp.ready?.();
+    } catch {
+      /* MAX Bridge is optional outside the mini app */
+    }
+  }
   if (!tg) return;
   try {
     tg.ready();
@@ -3360,7 +5342,7 @@ function setupTelegram() {
     tg.disableVerticalSwipes?.();
     const apply = () => {
       const height = tg.viewportStableHeight || tg.viewportHeight;
-      if (height) document.documentElement.style.setProperty('--app-h', `${height}px`);
+      if (height) document.documentElement.style.setProperty('--app-h', height + 'px');
     };
     apply();
     tg.onEvent?.('viewportChanged', apply);
@@ -3371,39 +5353,106 @@ function setupTelegram() {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
-      /* PWA install is optional; the app still works in the browser */
-    });
-  });
+  const register = () => {
+    try {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        /* PWA install is optional; the app still works in the browser */
+      });
+    } catch {
+      /* restricted WebView */
+    }
+  };
+  window.setTimeout(register, 1500);
 }
 
+function adoptPlatform(platform) {
+  hostKind = platform.kind;
+  tg = platform.tg;
+  maxApp = platform.max;
+}
+
+/** Вход через Telegram или MAX. Любой сбой (нет сети, подпись, не настроено) — тихо остаёмся гостем. */
+async function authenticateHost(platform) {
+  if (!platform.initData) return false;
+  const route = platform.kind === 'max' ? '/api/auth/max' : platform.kind === 'telegram' ? '/api/auth/telegram' : '';
+  if (!route) return false;
+  try {
+    const synced = await api(route, { method: 'POST', body: { initData: platform.initData } });
+    saveToken(synced.token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function markBootStep(step) {
+  if (window.__laoshaBoot) window.__laoshaBoot.step = step;
+}
+markBootStep('module');
+
 async function boot() {
-  setupTelegram();
-  registerServiceWorker();
+  markBootStep('boot');
+  applyTheme(readTheme(), null);
   primeVoices();
   bindPraise();
   view.innerHTML = '<p class="empty">Лаоша открывает колоду…</p>';
   try {
+    markBootStep('platform');
+    const platform = await initPlatform({
+      onLate: (late) => {
+        /* SDK догрузился уже после старта: просто подключаем окно к клиенту */
+        adoptPlatform(late);
+        setupHost();
+      },
+    });
+    adoptPlatform(platform);
+    setupHost();
     if (state.token) {
       try {
         await api('/api/me');
       } catch {
         state.token = '';
-        localStorage.removeItem('laosha.token');
+        store.remove('laosha.token');
       }
     }
     if (!state.token) {
       const guest = await api('/api/auth/guest', { method: 'POST', body: {} });
       saveToken(guest.token);
     }
-    if (tg?.initData) {
-      const synced = await api('/api/auth/telegram', { method: 'POST', body: { initData: tg.initData } });
-      saveToken(synced.token);
-    }
+    markBootStep('auth');
+    authedByHost = await authenticateHost(platform);
+    markBootStep('refresh');
     await refreshAll();
-    render();
-    if (shouldShowTour() && !state.user?.prefs?.onboardingDone) {
+    const startParam = parseStartParam({ tg, maxApp, launch: window.__laoshaLaunch, location });
+    const deepLink = resolveDeepLink(startParam);
+    trackEvent('app_open', deepLink ? deepLink.slug : 'direct');
+
+    if (deepLink?.kind === 'share') {
+      await openSharedDeck(deepLink.code);
+    } else if (deepLink?.kind === 'pack') {
+      openMiniCheck(deepLink.pack);
+    } else if (deepLink?.kind === 'import') {
+      state.view = 'words';
+      render();
+      bulkImportSheet();
+    } else if (deepLink?.kind === 'custom') {
+      store.set('laosha.studyGoal', 'custom');
+      state.view = 'today';
+      render();
+      wordSheet();
+    } else {
+      render();
+    }
+    markBootStep('ready');
+    registerServiceWorker();
+
+    window.addEventListener('hashchange', () => {
+      const next = resolveDeepLink(parseStartParam({ location }));
+      if (next?.kind === 'share') openSharedDeck(next.code);
+    });
+
+    const bypassTour = deepLink && (deepLink.kind === 'share' || deepLink.kind === 'pack' || deepLink.kind === 'import' || deepLink.kind === 'custom');
+    if (!bypassTour && shouldShowTour() && !state.user?.prefs?.onboardingDone) {
       startTour({
         speak: (text, rate) => play(text, rate),
         onComplete: async (result) => {
@@ -3414,6 +5463,7 @@ async function boot() {
                 chineseLevel: result.chineseLevel,
                 dailyGoal: result.dailyGoal,
                 firstWordLearned: result.firstWordLearned,
+                studyGoal: result.studyGoal,
               },
             });
             state.user = data.user;
@@ -3421,8 +5471,11 @@ async function boot() {
             state.stats = data.stats;
             updateBadge();
           } catch { /* local flag still lets the user in */ }
+          if (result.studyGoal) store.set('laosha.studyGoal', result.studyGoal);
+          trackEvent('onboarding_goal_picked', result.studyGoal || 'course');
           state.view = 'today';
           render();
+          if (result.studyGoal === 'custom' && !result.skipped) wordSheet();
         },
       });
     }

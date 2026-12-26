@@ -16,6 +16,8 @@ import { heartsHtml } from './icons.js';
 import { burst, createFx, drawFx, drawLanternBody, drawSky, popup, stepFx, themeStage } from './arcade-fx.js';
 import { sfx, unlockAudio } from './sfx.js';
 
+export const LANTERN_WAVE_PAUSE_MS = 160;
+
 const mascot = new Image();
 mascot.src = mascotSrc('tea');
 
@@ -70,6 +72,7 @@ function spawnWave(state, width, height) {
   const items = buildWaveItems(state.pool, target, count);
   state.waveId = (state.waveId || 0) + 1;
   state.waveDone = false;
+  state.reveal = false;
   const speed = (38 + Math.min(14, state.score * 0.06)) * (state.modeSpeed || 1);
   state.lanterns = items.map((item, index) => {
     const lane = (index + 0.5) / items.length;
@@ -105,7 +108,10 @@ function draw(state, ts = 0) {
   for (const lantern of state.lanterns || []) {
     if (lantern.popped || lantern.escaped) continue;
     const wobble = lantern.shake ? Math.sin(lantern.shake * 28) * 5 : 0;
+    ctx.save();
+    if (lantern.wrongTapped) ctx.globalAlpha = 0.38;
     drawLanternBody(ctx, lantern.x + wobble, lantern.y, lantern.hanzi, paint, { scale: 1.05 });
+    ctx.restore();
   }
 
   const cheerY = height - 18 - (cheer > 0 ? Math.sin(cheer * 10) * 8 : 0);
@@ -142,8 +148,9 @@ function finishWave(state) {
     if (!session?.playing || !canvas) return;
     const rect = canvas.getBoundingClientRect();
     spawnWave(session, rect.width, rect.height);
+    if (session.promptMode === 'listen') hooks.speak?.(session.target?.hanzi, 1);
     hooks.onHud?.();
-  }, 320);
+  }, LANTERN_WAVE_PAUSE_MS);
 }
 
 function endGame(state) {
@@ -157,6 +164,8 @@ function endGame(state) {
 
 function popLantern(state, lantern) {
   if (state.waveDone || lantern.popped || lantern.escaped) return;
+  // one wrong lantern costs one life per wave, even if tapped again
+  if (lantern.wrongTapped) return;
   const result = lanternTapResult(state.target.hanzi, lantern.hanzi);
   if (result.kind === 'hit') {
     lantern.popped = true;
@@ -174,11 +183,14 @@ function popLantern(state, lantern) {
     if (state.combo > 0 && state.combo % 4 === 0) hooks.praise?.('game');
     state.hits = (state.hits || 0) + 1;
     state.hitWords = [...(state.hitWords || []), state.target];
+    state.reveal = true;
+    if (state.promptMode !== 'listen') hooks.speak?.(state.target?.hanzi, 1);
     finishWave(state);
     hooks.onHud?.();
     return;
   }
   lantern.shake = 1;
+  lantern.wrongTapped = true;
   state.combo = 0;
   state.hearts = applyHearts(state.hearts, result.heartsDelta);
   state.fx.shake = 1;
@@ -208,6 +220,7 @@ function escapeLantern(state, lantern) {
   hooks.onMistake?.(state.target);
   state.misses = (state.misses || 0) + 1;
   state.missedWords = [...(state.missedWords || []), state.target];
+    state.reveal = true;
   sfx.miss();
   finishWave(state);
   hooks.onHud?.();
@@ -263,7 +276,7 @@ export function createLanternSession(cards, dictionary, promptMode = 'ru', poolO
   return {
     kind: 'lanterns',
     pool: gamePool(cards, dictionary, poolOptions),
-    promptMode: promptMode === 'pinyin' ? 'pinyin' : 'ru',
+    promptMode: promptMode === 'pinyin' || promptMode === 'listen' ? promptMode : 'ru',
     playing: false,
     over: false,
     score: 0,
@@ -300,7 +313,9 @@ export function startLanternRound(state) {
   state.teach = '';
   state.fx = createFx();
   const rect = canvas.getBoundingClientRect();
+  state.reveal = false;
   spawnWave(state, rect.width, rect.height);
+  if (state.promptMode === 'listen') hooks.speak?.(state.target?.hanzi, 1);
   running = true;
   lastTs = 0;
   window.cancelAnimationFrame(raf);
@@ -341,6 +356,9 @@ function promptHtml(state, { esc, pyHtml }) {
   const prompt = state.target || state.pool[0];
   if (!prompt) return '';
   if (state.promptMode === 'pinyin') return `<div class="pinyin">${pyHtml(prompt.pinyin)}</div>`;
+  if (state.promptMode === 'listen') {
+    return `<button class="chip speak-chip listen-replay" type="button" data-action="game-listen-replay" aria-label="Повторить звук">🔊 Повторить звук</button>`;
+  }
   return `<strong>${esc(prompt.translation)}</strong>`;
 }
 
@@ -350,8 +368,12 @@ export function renderLanterns(state, helpers) {
   if (state.pool.length < 4) {
     return `
       <button class="back-link" type="button" data-action="go-games">← К играм</button>
-      <p class="empty">Для игры нужно хотя бы четыре знакомых слова. Пройди урок 1 или включи свободную практику.</p>
-      <button class="ghost" type="button" data-practice-scope="free">Все слова курса (свободная практика)</button>`;
+      <p class="empty">Для игры нужно хотя бы 4 слова. Добавь свои слова или пройди урок 1 — или включи свободную практику.</p>
+      <div class="stack empty-actions">
+        <button class="primary" type="button" data-action="add-word">Добавить слово</button>
+        <button class="ghost" type="button" data-lesson="tones">Начать урок 1</button>
+        <button class="ghost" type="button" data-action="game-random-source">Случайные слова из словаря</button>
+      </div>`;
   }
   if (!state.playing && !state.over) {
     return `
@@ -368,6 +390,7 @@ export function renderLanterns(state, helpers) {
         <div class="segment" role="group" aria-label="Подсказка">
           <button type="button" data-game-mode="ru" class="${state.promptMode === 'ru' ? 'on' : ''}">По переводу</button>
           <button type="button" data-game-mode="pinyin" class="${state.promptMode === 'pinyin' ? 'on' : ''}">По пиньиню</button>
+          <button type="button" data-game-mode="listen" class="${state.promptMode === 'listen' ? 'on' : ''}">На слух</button>
         </div>
         <button class="primary" type="button" data-action="game-start">Зажечь фонарики</button>
       </div>`;
@@ -390,9 +413,10 @@ export function renderLanterns(state, helpers) {
       <div class="game-prompt">
         <p class="eyebrow">лопни фонарик</p>
         ${promptHtml(state, helpers)}
-        ${state.promptMode === 'ru' ? `<div class="meta">${esc(prompt.pinyin)}</div>` : ''}
+        ${state.promptMode === 'ru' && state.reveal ? `<div class="meta">${esc(prompt.pinyin)}</div>` : ''}
+        ${state.voiceHint ? `<div class="game-voice-hint meta">${esc(state.voiceHint)}</div>` : ''}
       </div>
-      <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Большой палец сам найдёт нужный фонарик'}</div></div>
+      <div id="game-teach-slot"><div class="game-teach">${state.teach ? esc(state.teach) : 'Нажми на фонарик с правильным ответом'}</div></div>
       <div class="game-stage">
         <canvas id="game-canvas" data-game="lanterns"></canvas>
       </div>
@@ -411,9 +435,11 @@ export function refreshLanternHud(state, helpers) {
   prompt.innerHTML = `
     <p class="eyebrow">лопни фонарик</p>
     ${promptHtml(state, helpers)}
-    ${state.promptMode === 'ru' ? `<div class="meta">${helpers.esc(state.target.pinyin)}</div>` : ''}`;
+    ${state.promptMode === 'ru' && state.reveal ? `<div class="meta">${helpers.esc(state.target.pinyin)}</div>` : ''}
+    ${state.voiceHint ? `<div class="game-voice-hint meta">${helpers.esc(state.voiceHint)}</div>` : ''}`;
   if (teachHost) {
-    teachHost.innerHTML = `<div class="game-teach">${state.teach ? helpers.esc(state.teach) : 'Большой палец сам найдёт нужный фонарик'}</div>`;
+    teachHost.innerHTML = `<div class="game-teach">${state.teach ? helpers.esc(state.teach) : 'Нажми на фонарик с правильным ответом'}</div>`;
   }
+  prompt.parentElement?.querySelectorAll(':scope > .game-voice-hint').forEach((node) => node.remove());
   return true;
 }

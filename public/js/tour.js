@@ -3,6 +3,7 @@ import {
   FIRST_WORD,
   LEVEL_CHOICES,
   ONBOARDING_STEPS,
+  STUDY_GOALS,
   isFirstWordCorrect,
   shuffledFirstWordOptions,
 } from '/shared/onboarding.js';
@@ -40,7 +41,8 @@ export function startTour({ force = false, speak, onComplete } = {}) {
   if (!root) return;
 
   const session = {
-    step: 0,
+    step: 'hello',
+    studyGoal: null,
     chineseLevel: 'zero',
     dailyGoal: 5,
     options: shuffledFirstWordOptions(),
@@ -58,14 +60,21 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     closeTour();
     await onComplete?.({
       skipped,
+      studyGoal: session.studyGoal,
       chineseLevel: session.chineseLevel,
       dailyGoal: session.dailyGoal,
       firstWordLearned: Boolean(session.celebrated || session.picked && isFirstWordCorrect(session.picked)),
     });
   };
 
+  const steps = () => (session.studyGoal === 'custom'
+    ? ONBOARDING_STEPS.filter((entry) => entry.id === 'hello' || entry.id === 'goal')
+    : ONBOARDING_STEPS);
+
   const paint = () => {
-    const item = ONBOARDING_STEPS[session.step];
+    const list = steps();
+    const stepIndex = Math.max(0, list.findIndex((entry) => entry.id === session.step));
+    const item = list[stepIndex];
     const emotion = session.celebrated ? 'happy' : (session.picked && !session.celebrated ? 'support' : 'tea');
     root.hidden = false;
     root.innerHTML = `
@@ -73,13 +82,13 @@ export function startTour({ force = false, speak, onComplete } = {}) {
         <div class="tour-top">
           ${mascotImg(emotion, 'hero-avatar', 'Лаоша')}
           <div>
-            <p class="eyebrow">шаг ${session.step + 1} из ${ONBOARDING_STEPS.length}</p>
+            <p class="eyebrow">шаг ${stepIndex + 1} из ${list.length}</p>
             <h3>${item.title}</h3>
           </div>
         </div>
         ${stepBody(session)}
         <div class="tour-steps" aria-hidden="true">
-          ${ONBOARDING_STEPS.map((_, index) => `<i class="${index <= session.step ? 'on' : ''}"></i>`).join('')}
+          ${list.map((_, index) => `<i class="${index <= stepIndex ? 'on' : ''}"></i>`).join('')}
         </div>
         <div class="tour-actions">
           <button class="ghost" type="button" data-tour="skip">Пропустить</button>
@@ -89,30 +98,45 @@ export function startTour({ force = false, speak, onComplete } = {}) {
 
     root.querySelector('[data-tour="skip"]').onclick = () => finish(true);
     root.querySelector('[data-tour="next"]')?.addEventListener('click', () => {
-      if (session.step === 3 && !session.celebrated) return;
-      if (session.step === 1 && session.placementDone) {
-        session.step = 2;
-        paint();
-        return;
-      }
-      if (session.step >= ONBOARDING_STEPS.length - 1) {
+      if (session.step === 'word' && !session.celebrated) return;
+      if (session.step === 'hello') session.step = 'goal';
+      else if (session.step === 'goal') {
+        if (session.studyGoal === 'custom') {
+          finish(false);
+          return;
+        }
+        session.studyGoal = 'course';
+        session.step = 'level';
+      } else if (session.step === 'level') session.step = 'rhythm';
+      else if (session.step === 'rhythm') session.step = 'word';
+      else {
         finish(false);
         return;
       }
-      session.step += 1;
       paint();
+    });
+    root.querySelectorAll('[data-study-goal]').forEach((button) => {
+      button.onclick = () => {
+        session.studyGoal = button.getAttribute('data-study-goal') === 'custom' ? 'custom' : 'course';
+        if (session.studyGoal === 'custom') {
+          finish(false);
+          return;
+        }
+        session.step = 'level';
+        paint();
+      };
     });
     root.querySelectorAll('[data-level]').forEach((button) => {
       button.onclick = () => {
         session.chineseLevel = button.getAttribute('data-level');
         if (session.chineseLevel === 'placement') {
-          session.step = 1;
+          session.step = 'level';
           session.placementIndex = 0;
           session.placementAnswers = [];
           session.placementPicked = null;
           session.placementDone = false;
         } else {
-          session.step = 2;
+          session.step = 'rhythm';
         }
         paint();
       };
@@ -137,7 +161,7 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     root.querySelectorAll('[data-goal]').forEach((button) => {
       button.onclick = () => {
         session.dailyGoal = Number(button.getAttribute('data-goal')) || 5;
-        session.step = 3;
+        session.step = 'word';
         session.options = shuffledFirstWordOptions();
         paint();
       };
@@ -168,17 +192,28 @@ export function startTour({ force = false, speak, onComplete } = {}) {
 }
 
 function primaryButton(session) {
-  if (session.step === 0) return '<button class="primary" type="button" data-tour="next">Давай начнём</button>';
-  if (session.step === 3 && session.celebrated) return '<button class="primary" type="button" data-tour="next">Войти в Лаошу</button>';
-  if (session.step === 1 && session.placementDone) return '<button class="primary" type="button" data-tour="next">Дальше</button>';
+  if (session.step === 'hello') return '<button class="primary" type="button" data-tour="next">Давай начнём</button>';
+  if (session.step === 'word' && session.celebrated) return '<button class="primary" type="button" data-tour="next">Войти в Лаошу</button>';
+  if (session.step === 'level' && session.placementDone) return '<button class="primary" type="button" data-tour="next">Дальше</button>';
   return '';
 }
 
 function stepBody(session) {
-  if (session.step === 0) {
+  if (session.step === 'hello') {
     return `<p class="lede">Привет, я Лаоша. Помогу тебе разобраться в китайском языке шаг за шагом. Начнём с простого и будем двигаться в твоём темпе.</p>`;
   }
-  if (session.step === 1 && session.chineseLevel === 'placement' && !session.placementDone) {
+  if (session.step === 'goal') {
+    return `
+      <p class="lede">Выбери, с чего удобнее начать. Поменять можно потом в профиле.</p>
+      <div class="stack goal-choices">
+        ${STUDY_GOALS.map((goal) => `
+          <button class="option goal-choice" type="button" data-study-goal="${goal.id}">
+            <strong>${goal.label}</strong>
+            <span>${goal.hint}</span>
+          </button>`).join('')}
+      </div>`;
+  }
+  if (session.step === 'level' && session.chineseLevel === 'placement' && !session.placementDone) {
     const question = PLACEMENT_QUESTIONS[session.placementIndex];
     return `
       <p class="lede">Короткий тест: ${session.placementIndex + 1} из ${PLACEMENT_QUESTIONS.length}</p>
@@ -194,19 +229,19 @@ function stepBody(session) {
         }).join('')}
       </div>`;
   }
-  if (session.step === 1 && session.placementDone) {
+  if (session.step === 'level' && session.placementDone) {
     const result = scoreAssessment(PLACEMENT_QUESTIONS, session.placementAnswers);
     const rec = recommendPlacement(result);
     return `<div class="callout"><strong>${rec.title}</strong><p>${rec.text}</p></div>`;
   }
-  if (session.step === 1) {
+  if (session.step === 'level') {
     return `
-      <p class="lede">С чего начнём?</p>
+      <p class="lede">Какой у тебя уровень?</p>
       <div class="stack">
         ${LEVEL_CHOICES.map((item) => `<button class="option" type="button" data-level="${item.id}">${item.label}</button>`).join('')}
       </div>`;
   }
-  if (session.step === 2) {
+  if (session.step === 'rhythm') {
     return `
       <p class="lede">Сколько времени готов уделять занятиям?</p>
       <div class="stack">

@@ -33,7 +33,14 @@ import { knowledgeProgress, lessonState } from '../shared/study.js';
 import { saveOnboardingPrefs } from '../shared/onboarding.js';
 import { normalizeDailyGoal } from '../shared/today.js';
 import { applyGameHit, applyGameMiss } from '../shared/games-setup.js';
+import { MAX_BULK_IMPORT_LINES } from '../shared/bulk-import.js';
+import { sanitizeAnalyticsEvent } from '../shared/analytics.js';
+import { sharePreviewText, defaultListTitle, wordsCountLabel } from '../shared/share-preview.js';
+import { getEntitlements } from '../shared/entitlements.js';
+import { DEFAULT_REMINDER_PREFS, normalizeReminderPrefs } from '../shared/reminders.js';
+import { normalizeTargetDate } from '../shared/cram.js';
 import { anonymizeEmail, anonymizeTelegramId, verifyInitData } from './telegram.js';
+import { anonymizeMaxId, verifyMaxInitData } from './max.js';
 import { openStorage } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -116,6 +123,7 @@ function publicUser(row) {
     hasEmail: Boolean(row.email),
     telegramId: row.telegram_id,
     hasTelegram: Boolean(row.telegram_id),
+    hasMax: Boolean(row.max_id),
     telegramUsername: null,
     displayName: null,
     isGuest: Boolean(row.is_guest),
@@ -127,6 +135,7 @@ function publicUser(row) {
       sfx: true,
       theme: 'dark',
       chineseLevel: 'zero',
+      ...DEFAULT_REMINDER_PREFS,
       hskLevel: 1,
       onboardingDone: false,
       firstWordLearned: false,
@@ -134,6 +143,8 @@ function publicUser(row) {
     },
     streak: row.streak || 0,
     streakFreezes: row.streak_freezes ?? STARTING_FREEZES,
+    plan: getEntitlements(row, process.env).plan,
+    entitlements: getEntitlements(row, process.env).features,
     createdAt: row.created_at,
   };
 }
@@ -144,6 +155,7 @@ function publicCard(row) {
   return {
     id: row.id,
     dictId: row.dict_id,
+    origin: row.origin || null,
     hsk: dictionaryById.get(row.dict_id)?.hsk || null,
     hanzi: row.hanzi,
     pinyin: row.pinyin,
@@ -232,6 +244,7 @@ function clockFrom(req, body = {}) {
 export async function createApp({
   dataPath,
   botToken = process.env.TELEGRAM_BOT_TOKEN || '',
+  maxBotToken = process.env.MAX_BOT_TOKEN || '',
   databaseUrl,
 } = {}) {
   const resolvedPath = dataPath || DATA_PATH;
@@ -252,8 +265,8 @@ export async function createApp({
     if (existing) return false;
     await db.run(
       `INSERT INTO cards
-        (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?)`,
+        (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at, origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?, 'lesson')`,
       [
         id(), userId, word.id || word.dictId || null, word.hanzi, word.pinyin, word.ru || word.translation,
         JSON.stringify(word.examples || []), '', stamp, stamp, stamp,
@@ -308,12 +321,12 @@ export async function createApp({
       if (exists) continue;
       await db.run(
         `INSERT INTO cards
-          (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at, origin)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id(), toId, card.dict_id, card.hanzi, card.pinyin, card.translation,
           card.examples, card.notes, card.ease, card.interval_days, card.repetitions,
-          card.due_at, card.lapses, stamp, stamp,
+          card.due_at, card.lapses, stamp, stamp, card.origin || null,
         ],
       );
     }
@@ -605,6 +618,10 @@ export async function createApp({
       'SELECT COUNT(*) AS n FROM reviews WHERE user_id = ? AND reviewed_at >= ?',
       [userId, startIso],
     );
+    const reviewsTotalRow = await db.get(
+      'SELECT COUNT(*) AS n FROM reviews WHERE user_id = ?',
+      [userId],
+    );
     const completed = migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
       .filter((row) => row.completed).length;
     const fresh = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
@@ -624,6 +641,7 @@ export async function createApp({
       learned,
       knowledge,
       reviewsToday: Number(reviewsTodayRow?.n) || 0,
+      reviewsTotal: Number(reviewsTotalRow?.n) || 0,
       lessonsCompleted: completed,
       lessonsTotal: lessons.length,
       hsk1Completed: migrateProgressRows(await db.all('SELECT * FROM lesson_progress WHERE user_id = ?', [userId]))
@@ -678,6 +696,229 @@ export async function createApp({
       else skipped += 1;
     }
     return { added, skipped };
+  }
+
+  const ephemeralRateSalt = crypto.randomBytes(16).toString('hex');
+  const rateBuckets = new Map();
+  const analyticsSalt = process.env.ANALYTICS_SALT || 'laosha-anon-v1';
+
+  function rateLimitKey(req, scope) {
+    const raw = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'local').split(',')[0].trim();
+    return scope + ':' + crypto.createHash('sha256').update(ephemeralRateSalt + ':' + raw).digest('hex').slice(0, 16);
+  }
+
+  function checkRateLimit(req, scope, limit, windowMs = 60_000) {
+    const key = rateLimitKey(req, scope);
+    const now = Date.now();
+    const list = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (list.length >= limit) {
+      rateBuckets.set(key, list);
+      return false;
+    }
+    list.push(now);
+    rateBuckets.set(key, list);
+    if (rateBuckets.size > 2000) {
+      for (const [k, v] of rateBuckets.entries()) {
+        if (!v.length || now - v[v.length - 1] >= windowMs) rateBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+
+  function anonUserHash(userId) {
+    return crypto.createHash('sha256').update(analyticsSalt + ':' + String(userId)).digest('hex').slice(0, 16);
+  }
+
+  function shareUrlsFor(code) {
+    return {
+      web: `/#share/${code}`,
+      telegram: `https://t.me/Laosha_cn_bot/app?startapp=share_${code}`,
+      max: `https://max.ru/id280123631588_bot?startapp=share_${code}`,
+    };
+  }
+
+  function makeShareCode() {
+    return crypto.randomBytes(6).toString('hex');
+  }
+
+  function buildNeutralSnapshot(cards = []) {
+    return (cards || []).slice(0, MAX_BULK_IMPORT_LINES).map((card) => {
+      let ex = [];
+      try {
+        ex = typeof card.examples === 'string' ? JSON.parse(card.examples || '[]') : (card.examples || []);
+      } catch {
+        ex = [];
+      }
+      const first = Array.isArray(ex) && ex.length ? ex[0] : null;
+      return {
+        hanzi: String(card.hanzi || '').trim().slice(0, 60),
+        pinyin: String(card.pinyin || '—').trim().slice(0, 120),
+        translation: String(card.translation || '').trim().slice(0, 200),
+        example_zh: first?.zh ? String(first.zh).trim().slice(0, 160) : '',
+        example_ru: first?.ru ? String(first.ru).trim().slice(0, 200) : '',
+      };
+    });
+  }
+
+
+  const MAX_SHARE_LIST = 150;
+
+  function cleanShareText(value, max) {
+    return String(value ?? '')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .replace(/<[^>]*>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, max);
+  }
+
+  function snapshotFromDictWord(word) {
+    const ex = Array.isArray(word.examples) && word.examples.length ? word.examples[0] : null;
+    return {
+      hanzi: cleanShareText(word.hanzi, 60),
+      pinyin: cleanShareText(word.pinyin, 120) || '—',
+      translation: cleanShareText(word.ru, 200),
+      example_zh: ex?.zh ? cleanShareText(ex.zh, 160) : '',
+      example_ru: ex?.ru ? cleanShareText(ex.ru, 200) : '',
+      dict_id: String(word.id),
+      pos: cleanShareText(word.pos, 60),
+    };
+  }
+
+  function snapshotFromCardRow(card) {
+    const base = buildNeutralSnapshot([card])[0];
+    const dict = card.dict_id ? dictionaryById.get(card.dict_id) : null;
+    return {
+      ...base,
+      hanzi: cleanShareText(base.hanzi, 60),
+      pinyin: cleanShareText(base.pinyin, 120) || '—',
+      translation: cleanShareText(base.translation, 200),
+      example_zh: cleanShareText(base.example_zh, 160),
+      example_ru: cleanShareText(base.example_ru, 200),
+      dict_id: dict ? String(dict.id) : '',
+      pos: dict ? cleanShareText(dict.pos, 60) : '',
+    };
+  }
+
+  function snapshotFromPayload(item) {
+    if (!item || typeof item !== 'object') return null;
+    const hanzi = cleanShareText(item.hanzi, 60);
+    const translation = cleanShareText(item.translation ?? item.ru, 200);
+    if (!hanzi || !translation) return null;
+    const dict = item.dictId ? dictionaryById.get(String(item.dictId)) : null;
+    return {
+      hanzi,
+      pinyin: cleanShareText(item.pinyin, 120) || '—',
+      translation,
+      example_zh: cleanShareText(item.example_zh ?? item.exampleZh, 160),
+      example_ru: cleanShareText(item.example_ru ?? item.exampleRu, 200),
+      dict_id: dict && dict.hanzi === hanzi ? String(dict.id) : '',
+      pos: dict && dict.hanzi === hanzi ? cleanShareText(dict.pos, 60) : cleanShareText(item.pos, 60),
+    };
+  }
+
+  async function resolveShareItem(userId, item) {
+    if (!item || typeof item !== 'object') return null;
+    if (item.cardId) {
+      const row = await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [String(item.cardId), userId]);
+      return row ? snapshotFromCardRow(row) : null;
+    }
+    if (item.dictId && !item.hanzi) {
+      const word = dictionaryById.get(String(item.dictId));
+      return word ? snapshotFromDictWord(word) : null;
+    }
+    return snapshotFromPayload(item);
+  }
+
+  function shareFingerprint(kind, title, cards) {
+    const payload = JSON.stringify({
+      kind,
+      title: kind === 'word' ? '' : title,
+      cards: cards.map((c) => [c.hanzi, c.pinyin, c.translation, c.example_zh, c.example_ru]),
+    });
+    return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 32);
+  }
+
+  async function uniqueShareCode() {
+    for (let i = 0; i < 8; i += 1) {
+      const code = makeShareCode();
+      const a = await db.get('SELECT code FROM shared_decks WHERE code = ?', [code]);
+      const b = await db.get('SELECT code FROM shared_snapshots WHERE code = ?', [code]);
+      if (!a && !b) return code;
+    }
+    return crypto.randomBytes(8).toString('hex');
+  }
+
+  function snapshotShareResponse(row, cards, reused = false) {
+    return {
+      code: row.code,
+      kind: row.kind,
+      title: row.title,
+      description: row.description || '',
+      cardCount: cards.length,
+      cards,
+      cloneCount: Number(row.clone_count || 0),
+      urls: shareUrlsFor(row.code),
+      previewText: sharePreviewText({ kind: row.kind, title: row.title, cards }),
+      reused,
+    };
+  }
+
+  async function linkCardToDeck(deckId, cardId, stamp = nowIso()) {
+    const existing = await db.get('SELECT deck_id FROM deck_cards WHERE deck_id = ? AND card_id = ?', [deckId, cardId]);
+    if (!existing) {
+      await db.run('INSERT INTO deck_cards (deck_id, card_id, added_at) VALUES (?, ?, ?)', [deckId, cardId, stamp]);
+    }
+  }
+
+  async function listUserDecks(userId) {
+    const rows = await db.all('SELECT * FROM decks WHERE user_id = ? ORDER BY updated_at DESC', [userId]);
+    const links = await db.all(
+      'SELECT dc.deck_id, dc.card_id FROM deck_cards dc INNER JOIN decks d ON d.id = dc.deck_id WHERE d.user_id = ? ORDER BY dc.added_at ASC',
+      [userId],
+    );
+    const shares = await db.all(
+      'SELECT deck_id, code, clone_count FROM shared_decks WHERE owner_user_id = ? AND is_active = 1',
+      [userId],
+    );
+    const cardIdsByDeck = new Map();
+    for (const link of links) {
+      if (!cardIdsByDeck.has(link.deck_id)) cardIdsByDeck.set(link.deck_id, []);
+      cardIdsByDeck.get(link.deck_id).push(link.card_id);
+    }
+    const shareByDeck = new Map();
+    for (const s of shares) shareByDeck.set(s.deck_id, s);
+    return rows.map((row) => {
+      const cardIds = cardIdsByDeck.get(row.id) || [];
+      const share = shareByDeck.get(row.id) || null;
+      return {
+        id: row.id,
+        title: row.title,
+        description: row.description || '',
+        source: row.source || 'custom',
+        targetDate: row.target_date || null,
+        cardIds,
+        cardCount: cardIds.length,
+        shareCode: share ? share.code : null,
+        shareUrls: share ? shareUrlsFor(share.code) : null,
+        cloneCount: share ? Number(share.clone_count || 0) : 0,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    });
+  }
+
+  function validFunnelToken(req) {
+    const expected = String(process.env.FUNNEL_ADMIN_TOKEN || '').trim();
+    if (!expected) return false;
+    const headerToken = String(req.headers['x-funnel-token'] || '').trim();
+    const auth = String(req.headers.authorization || '').trim();
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const candidate = headerToken || bearer;
+    if (!candidate) return false;
+    const a = Buffer.from(candidate);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   async function handleApi(req, res, url) {
@@ -748,6 +989,7 @@ export async function createApp({
             vocab: lesson.vocab,
             sentenceCount: lesson.sentences.length,
             completed,
+            completedAt: completed ? (row.completed_at || null) : null,
             opened: Boolean(row.opened) || completed,
             theoryDone: Boolean(row.theory_done) || completed,
             quizScore: row.quiz_score ?? null,
@@ -904,6 +1146,42 @@ export async function createApp({
       });
     }
 
+    if (method === 'POST' && pathname === '/api/auth/max') {
+      if (!maxBotToken) return send(res, 503, { error: 'Вход через MAX пока не настроен' });
+      const body = await readBody(req);
+      const checked = verifyMaxInitData(body.initData, maxBotToken);
+      if (!checked.ok) return send(res, 401, { error: checked.reason || 'Не удалось проверить MAX' });
+      const maxKey = anonymizeMaxId(checked.user.id, maxBotToken);
+      const current = await authUser(req);
+      let user = await db.get('SELECT * FROM users WHERE max_id = ?', [maxKey]);
+
+      if (!user && current && current.is_guest && !current.max_id) {
+        await db.run(
+          'UPDATE users SET max_id = ?, display_name = NULL, is_guest = 0 WHERE id = ?',
+          [maxKey, current.id],
+        );
+        user = await db.get('SELECT * FROM users WHERE id = ?', [current.id]);
+      } else if (!user) {
+        const userId = id();
+        await db.run(
+          `INSERT INTO users (id, email, password_hash, telegram_id, telegram_username, display_name, is_guest, prefs, created_at, streak, streak_freezes, memory_writes, max_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)`,
+          [userId, null, null, null, null, null, 0, JSON.stringify({ front: 'both' }), nowIso(), STARTING_FREEZES, maxKey],
+        );
+        user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
+      }
+
+      if (current && current.id !== user.id && (current.is_guest || !current.email)) {
+        await mergeInto(current.id, user.id);
+      }
+
+      return send(res, 200, {
+        token: await createSession(user.id),
+        user: publicUser(await db.get('SELECT * FROM users WHERE id = ?', [user.id])),
+        maxVerified: true,
+      });
+    }
+
     if (method === 'POST' && pathname === '/api/auth/logout') {
       const value = bearer(req);
       if (value) await db.run('DELETE FROM sessions WHERE token = ?', [value]);
@@ -941,6 +1219,19 @@ export async function createApp({
         }
         if (body.prefs.hskLevel === 1 || body.prefs.hskLevel === 2 || body.prefs.hskLevel === 3) {
           prefs.hskLevel = body.prefs.hskLevel;
+        }
+        if (body.prefs.reviewDirection === 'zh-ru' || body.prefs.reviewDirection === 'ru-zh') {
+          prefs.reviewDirection = body.prefs.reviewDirection;
+        }
+        if (typeof body.prefs.pinyinCheck === 'boolean') {
+          prefs.pinyinCheck = body.prefs.pinyinCheck;
+        }
+        if (
+          body.prefs.reminderEnabled !== undefined
+          || body.prefs.reminderTime !== undefined
+          || body.prefs.reminderTz !== undefined
+        ) {
+          Object.assign(prefs, normalizeReminderPrefs(body.prefs, prefs));
         }
         prefs = saveOnboardingPrefs(prefs, body.prefs);
       }
@@ -989,14 +1280,21 @@ export async function createApp({
       const cardId = id();
       await db.run(
         `INSERT INTO cards
-          (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?)`,
+          (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at, origin)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, 0, ?, ?, 'custom')`,
         [
           cardId, user.id, body.dictId || null, hanzi, pinyin || '—', translation,
           JSON.stringify(normalizeExamples(body.examples)), String(body.notes || '').slice(0, 2000),
           stamp, stamp, stamp,
         ],
       );
+      if (body.deckId) {
+        const deck = await db.get('SELECT id FROM decks WHERE id = ? AND user_id = ?', [String(body.deckId), user.id]);
+        if (deck) {
+          await linkCardToDeck(deck.id, cardId, stamp);
+          await db.run('UPDATE decks SET updated_at = ? WHERE id = ?', [stamp, deck.id]);
+        }
+      }
       await unlockSeals(user.id, clockFrom(req, body));
       return send(res, 200, { card: publicCard(await db.get('SELECT * FROM cards WHERE id = ? AND user_id = ?', [cardId, user.id])) });
     }
@@ -1379,6 +1677,7 @@ export async function createApp({
         dailyGoal: body.dailyGoal,
         onboardingDone: true,
         firstWordLearned: Boolean(body.firstWordLearned),
+        studyGoal: body.studyGoal,
       });
       await db.run('UPDATE users SET prefs = ? WHERE id = ?', [JSON.stringify(prefs), user.id]);
       if (body.firstWordLearned) {
@@ -1522,6 +1821,490 @@ export async function createApp({
       return send(res, 200, { questions: PLACEMENT_QUESTIONS });
     }
 
+    if (method === 'POST' && pathname === '/api/cards/bulk') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      if (!rawItems.length) return send(res, 400, { error: 'Список слов пуст' });
+      const items = rawItems.slice(0, MAX_BULK_IMPORT_LINES);
+      const stamp = nowIso();
+      let targetDeck = null;
+
+      if (body.newDeckTitle && String(body.newDeckTitle).trim()) {
+        const deckTitle = String(body.newDeckTitle).trim().slice(0, 80);
+        const deckId = id();
+        await db.run(
+          'INSERT INTO decks (id, user_id, title, description, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [deckId, user.id, deckTitle, String(body.newDeckDescription || '').trim().slice(0, 300), 'import', stamp, stamp],
+        );
+        targetDeck = { id: deckId, title: deckTitle };
+      } else if (body.deckId) {
+        const existingDeck = await db.get('SELECT id, title FROM decks WHERE id = ? AND user_id = ?', [String(body.deckId), user.id]);
+        if (!existingDeck) return send(res, 404, { error: 'Набор не найден' });
+        targetDeck = existingDeck;
+      }
+
+      let added = 0;
+      let skipped = 0;
+      let invalid = 0;
+      const linkedCardIds = [];
+
+      for (const item of items) {
+        const hanzi = String(item?.hanzi || '').trim().slice(0, 60);
+        const translation = String(item?.translation || '').trim().slice(0, 200);
+        const rawPinyin = String(item?.pinyin || '').trim().slice(0, 120);
+        const pinyin = rawPinyin ? numberedToMarked(rawPinyin) : '—';
+        if (!hanzi || !translation) {
+          invalid += 1;
+          continue;
+        }
+        const existing = await db.get('SELECT id FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+        if (existing) {
+          skipped += 1;
+          if (targetDeck) {
+            await linkCardToDeck(targetDeck.id, existing.id, stamp);
+            linkedCardIds.push(existing.id);
+          }
+          continue;
+        }
+        const cardId = id();
+        const dictId = item?.dictId && dictionaryById.has(item.dictId) ? item.dictId : null;
+        const dictWord = dictId ? dictionaryById.get(dictId) : null;
+        const examples = dictWord?.examples ? normalizeExamples(dictWord.examples) : [];
+        await db.run(
+          `INSERT INTO cards
+            (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at, origin)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '', 2.5, 0, 0, ?, 0, ?, ?, 'custom')`,
+          [cardId, user.id, dictId, hanzi, pinyin, translation, JSON.stringify(examples), stamp, stamp, stamp],
+        );
+        added += 1;
+        if (targetDeck) {
+          await linkCardToDeck(targetDeck.id, cardId, stamp);
+          linkedCardIds.push(cardId);
+        }
+      }
+
+      if (targetDeck) {
+        await db.run('UPDATE decks SET updated_at = ? WHERE id = ?', [stamp, targetDeck.id]);
+      }
+
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      const decks = await listUserDecks(user.id);
+      await unlockSeals(user.id, clockFrom(req, body));
+      return send(res, 200, {
+        added,
+        skipped,
+        invalid,
+        truncated: rawItems.length > MAX_BULK_IMPORT_LINES,
+        deck: targetDeck ? decks.find((d) => d.id === targetDeck.id) || null : null,
+        cards: cards.map(publicCard),
+        decks,
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/decks') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      return send(res, 200, { decks: await listUserDecks(user.id) });
+    }
+
+    if (method === 'POST' && pathname === '/api/decks') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const title = String(body.title || '').trim().slice(0, 80);
+      const description = String(body.description || '').trim().slice(0, 300);
+      const source = ['custom', 'import', 'deeplink', 'shared'].includes(body.source) ? body.source : 'custom';
+      const targetDate = normalizeTargetDate(body.targetDate);
+      if (!title) return send(res, 400, { error: 'Нужно название набора' });
+      const stamp = nowIso();
+      const deckId = id();
+      await db.run(
+        'INSERT INTO decks (id, user_id, title, description, source, target_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [deckId, user.id, title, description, source, targetDate, stamp, stamp],
+      );
+      if (Array.isArray(body.cardIds) && body.cardIds.length) {
+        for (const cid of body.cardIds.slice(0, MAX_BULK_IMPORT_LINES)) {
+          const own = await db.get('SELECT id FROM cards WHERE id = ? AND user_id = ?', [String(cid), user.id]);
+          if (own) await linkCardToDeck(deckId, own.id, stamp);
+        }
+      }
+      const decks = await listUserDecks(user.id);
+      return send(res, 200, { deck: decks.find((d) => d.id === deckId), decks });
+    }
+
+    if (method === 'POST' && pathname === '/api/shares') {
+      if (!checkRateLimit(req, 'share-create', 40)) {
+        return send(res, 429, { error: 'Слишком много запросов. Попробуй чуть позже.' });
+      }
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const items = [];
+      if (body.cardId || body.dictId) items.push({ cardId: body.cardId, dictId: body.dictId });
+      if (Array.isArray(body.cardIds)) for (const cid of body.cardIds) items.push({ cardId: String(cid) });
+      if (Array.isArray(body.dictIds)) for (const did of body.dictIds) items.push({ dictId: String(did) });
+      if (Array.isArray(body.cards)) for (const c of body.cards) items.push(c);
+      if (body.card && typeof body.card === 'object') items.push(body.card);
+      let kind = body.kind === 'list' || body.kind === 'word' ? body.kind : (items.length > 1 ? 'list' : 'word');
+      if (!items.length) return send(res, 400, { error: 'Нечего отправить: выбери слово' });
+      if (items.length > MAX_SHARE_LIST) {
+        return send(res, 400, { error: `За один раз можно отправить не больше ${MAX_SHARE_LIST} слов` });
+      }
+      const cards = [];
+      const seen = new Set();
+      for (const item of items) {
+        const snap = await resolveShareItem(user.id, item);
+        if (!snap || !snap.hanzi || !snap.translation) continue;
+        if (seen.has(snap.hanzi)) continue;
+        seen.add(snap.hanzi);
+        cards.push(snap);
+      }
+      if (!cards.length) return send(res, 400, { error: 'Не получилось собрать слова для ссылки' });
+      if (kind === 'word' && cards.length > 1) kind = 'list';
+      if (kind === 'list' && cards.length === 1) kind = 'word';
+      let title = cleanShareText(body.title, 80);
+      if (kind === 'word') title = cards[0].hanzi;
+      else if (!title) title = defaultListTitle(cards.length);
+      const description = kind === 'word' ? '' : cleanShareText(body.description, 300);
+      const fingerprint = shareFingerprint(kind, title, cards);
+      const existing = await db.get(
+        'SELECT * FROM shared_snapshots WHERE owner_user_id = ? AND fingerprint = ? AND is_active = 1 ORDER BY created_at DESC LIMIT 1',
+        [user.id, fingerprint],
+      );
+      if (existing) {
+        let prev = [];
+        try { prev = JSON.parse(existing.snapshot_json || '[]'); } catch { prev = []; }
+        return send(res, 200, snapshotShareResponse(existing, prev.length ? prev : cards, true));
+      }
+      const code = await uniqueShareCode();
+      const stamp = nowIso();
+      await db.run(
+        `INSERT INTO shared_snapshots (code, owner_user_id, kind, title, description, snapshot_json, fingerprint, is_active, created_at, revoked_at, clone_count)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, 0)`,
+        [code, user.id, kind, title, description, JSON.stringify(cards), fingerprint, stamp],
+      );
+      const row = await db.get('SELECT * FROM shared_snapshots WHERE code = ?', [code]);
+      return send(res, 200, snapshotShareResponse(row, cards, false));
+    }
+
+    const snapshotRevokeMatch = pathname.match(/^\/api\/shares\/([a-zA-Z0-9_-]{6,32})$/);
+    if (snapshotRevokeMatch && method === 'DELETE') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      await db.run(
+        'UPDATE shared_snapshots SET is_active = 0, revoked_at = ? WHERE code = ? AND owner_user_id = ? AND is_active = 1',
+        [nowIso(), snapshotRevokeMatch[1], user.id],
+      );
+      return send(res, 200, { ok: true });
+    }
+
+    const deckShareMatch = pathname.match(/^\/api\/decks\/([^/]+)\/share$/);
+    if (deckShareMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const deck = await db.get('SELECT * FROM decks WHERE id = ? AND user_id = ?', [deckShareMatch[1], user.id]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      const cards = await db.all(
+        'SELECT c.* FROM cards c INNER JOIN deck_cards dc ON dc.card_id = c.id WHERE dc.deck_id = ? AND c.user_id = ? ORDER BY dc.added_at ASC',
+        [deck.id, user.id],
+      );
+      const snapshot = buildNeutralSnapshot(cards);
+      if (!snapshot.length) return send(res, 400, { error: 'Добавь хотя бы одно слово в набор, прежде чем делиться' });
+      const stamp = nowIso();
+      const existing = await db.get(
+        'SELECT * FROM shared_decks WHERE deck_id = ? AND owner_user_id = ? AND is_active = 1',
+        [deck.id, user.id],
+      );
+      let code;
+      let cloneCount = 0;
+      if (existing) {
+        code = existing.code;
+        cloneCount = Number(existing.clone_count || 0);
+        await db.run(
+          'UPDATE shared_decks SET title = ?, description = ?, snapshot_json = ? WHERE code = ? AND owner_user_id = ?',
+          [deck.title, deck.description || '', JSON.stringify(snapshot), code, user.id],
+        );
+      } else {
+        code = makeShareCode();
+        await db.run(
+          `INSERT INTO shared_decks (code, deck_id, owner_user_id, title, description, snapshot_json, is_active, created_at, revoked_at, clone_count)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, 0)`,
+          [code, deck.id, user.id, deck.title, deck.description || '', JSON.stringify(snapshot), stamp],
+        );
+      }
+      return send(res, 200, {
+        code,
+        kind: 'deck',
+        title: deck.title,
+        urls: shareUrlsFor(code),
+        cardCount: snapshot.length,
+        cloneCount,
+        previewText: sharePreviewText({ kind: 'deck', title: deck.title, cards: snapshot }),
+        cards: snapshot,
+      });
+    }
+
+    if (deckShareMatch && method === 'DELETE') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const deck = await db.get('SELECT id FROM decks WHERE id = ? AND user_id = ?', [deckShareMatch[1], user.id]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      await db.run(
+        'UPDATE shared_decks SET is_active = 0, revoked_at = ? WHERE deck_id = ? AND owner_user_id = ? AND is_active = 1',
+        [nowIso(), deck.id, user.id],
+      );
+      return send(res, 200, { ok: true });
+    }
+
+    const deckCardDeleteMatch = pathname.match(/^\/api\/decks\/([^/]+)\/cards\/([^/]+)$/);
+    if (deckCardDeleteMatch && method === 'DELETE') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const deck = await db.get('SELECT id FROM decks WHERE id = ? AND user_id = ?', [deckCardDeleteMatch[1], user.id]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      await db.run('DELETE FROM deck_cards WHERE deck_id = ? AND card_id = ?', [deck.id, deckCardDeleteMatch[2]]);
+      await db.run('UPDATE decks SET updated_at = ? WHERE id = ?', [nowIso(), deck.id]);
+      return send(res, 200, { ok: true, decks: await listUserDecks(user.id) });
+    }
+
+    const deckCardsMatch = pathname.match(/^\/api\/decks\/([^/]+)\/cards$/);
+    if (deckCardsMatch && method === 'POST') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const deck = await db.get('SELECT id FROM decks WHERE id = ? AND user_id = ?', [deckCardsMatch[1], user.id]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      const body = await readBody(req);
+      const ids = Array.isArray(body.cardIds) ? body.cardIds : (body.cardId ? [body.cardId] : []);
+      if (!ids.length) return send(res, 400, { error: 'Не выбраны карточки' });
+      const stamp = nowIso();
+      let added = 0;
+      for (const cid of ids.slice(0, MAX_BULK_IMPORT_LINES)) {
+        const own = await db.get('SELECT id FROM cards WHERE id = ? AND user_id = ?', [String(cid), user.id]);
+        if (!own) continue;
+        await linkCardToDeck(deck.id, own.id, stamp);
+        added += 1;
+      }
+      await db.run('UPDATE decks SET updated_at = ? WHERE id = ?', [stamp, deck.id]);
+      const decks = await listUserDecks(user.id);
+      return send(res, 200, { added, deck: decks.find((d) => d.id === deck.id), decks });
+    }
+
+    const deckMatch = pathname.match(/^\/api\/decks\/([^/]+)$/);
+    if (deckMatch && method === 'GET') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const decks = await listUserDecks(user.id);
+      const deck = decks.find((d) => d.id === deckMatch[1]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      const cards = await db.all(
+        'SELECT c.* FROM cards c INNER JOIN deck_cards dc ON dc.card_id = c.id WHERE dc.deck_id = ? AND c.user_id = ? ORDER BY dc.added_at ASC',
+        [deck.id, user.id],
+      );
+      return send(res, 200, { deck, cards: cards.map(publicCard) });
+    }
+
+    if (deckMatch && method === 'PATCH') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const deck = await db.get('SELECT * FROM decks WHERE id = ? AND user_id = ?', [deckMatch[1], user.id]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      const body = await readBody(req);
+      const title = body.title != null ? String(body.title).trim().slice(0, 80) : deck.title;
+      const description = body.description != null ? String(body.description).trim().slice(0, 300) : (deck.description || '');
+      const targetDate = body.targetDate !== undefined ? normalizeTargetDate(body.targetDate) : (deck.target_date || null);
+      if (!title) return send(res, 400, { error: 'Нужно название набора' });
+      await db.run('UPDATE decks SET title = ?, description = ?, target_date = ?, updated_at = ? WHERE id = ? AND user_id = ?', [title, description, targetDate, nowIso(), deck.id, user.id]);
+      const decks = await listUserDecks(user.id);
+      return send(res, 200, { deck: decks.find((d) => d.id === deck.id), decks });
+    }
+
+    if (deckMatch && method === 'DELETE') {
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const deck = await db.get('SELECT id FROM decks WHERE id = ? AND user_id = ?', [deckMatch[1], user.id]);
+      if (!deck) return send(res, 404, { error: 'Набор не найден' });
+      await db.run('DELETE FROM deck_cards WHERE deck_id = ?', [deck.id]);
+      await db.run('DELETE FROM shared_decks WHERE deck_id = ? AND owner_user_id = ?', [deck.id, user.id]);
+      await db.run('DELETE FROM decks WHERE id = ? AND user_id = ?', [deck.id, user.id]);
+      return send(res, 200, { ok: true, decks: await listUserDecks(user.id) });
+    }
+
+    const shareCloneMatch = pathname.match(/^\/api\/share\/([a-zA-Z0-9_-]{6,32})\/clone$/);
+    if (shareCloneMatch && method === 'POST') {
+      if (!checkRateLimit(req, 'share-clone', 20)) {
+        return send(res, 429, { error: 'Слишком много запросов. Попробуй чуть позже.' });
+      }
+      const user = await requireUser(req, res);
+      if (!user) return;
+      let cloneKind = 'deck';
+      let row = await db.get('SELECT * FROM shared_decks WHERE code = ? AND is_active = 1', [shareCloneMatch[1]]);
+      if (!row) {
+        row = await db.get('SELECT * FROM shared_snapshots WHERE code = ? AND is_active = 1', [shareCloneMatch[1]]);
+        if (row) cloneKind = row.kind === 'list' ? 'list' : 'word';
+      }
+      if (!row) return send(res, 404, { error: 'Ссылка не работает: её отозвали или она устарела' });
+      if (cloneKind === 'word') {
+        let wordSnap = [];
+        try { wordSnap = JSON.parse(row.snapshot_json || '[]'); } catch { wordSnap = []; }
+        const item = wordSnap[0] || {};
+        const hanzi = String(item.hanzi || '').trim().slice(0, 60);
+        const translation = String(item.translation || '').trim().slice(0, 200);
+        const pinyin = String(item.pinyin || '—').trim().slice(0, 120);
+        if (!hanzi || !translation) return send(res, 400, { error: 'В этой ссылке нет слова' });
+        const stamp = nowIso();
+        const existing = await db.get('SELECT id FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+        let added = 0;
+        let cardId = existing?.id || null;
+        if (!existing) {
+          cardId = id();
+          const examples = item.example_zh || item.example_ru
+            ? [{ zh: String(item.example_zh || ''), ru: String(item.example_ru || '') }]
+            : [];
+          const dictId = item.dict_id && dictionaryById.get(String(item.dict_id)) ? String(item.dict_id) : null;
+          await db.run(
+            `INSERT INTO cards
+              (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at, origin)
+              VALUES (?, ?, ?, ?, ?, ?, ?, '', 2.5, 0, 0, ?, 0, ?, ?, ?)`,
+            [cardId, user.id, dictId, hanzi, pinyin, translation, JSON.stringify(examples), stamp, stamp, stamp, 'custom'],
+          );
+          added = 1;
+        }
+        await db.run('UPDATE shared_snapshots SET clone_count = clone_count + 1 WHERE code = ?', [row.code]);
+        const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+        return send(res, 200, {
+          kind: 'word',
+          added,
+          skipped: existing ? 1 : 0,
+          alreadyHad: Boolean(existing),
+          cardId,
+          deck: null,
+          cards: cards.map(publicCard),
+          decks: await listUserDecks(user.id),
+        });
+      }
+      let snapshot = [];
+      try { snapshot = JSON.parse(row.snapshot_json || '[]'); } catch { snapshot = []; }
+      const stamp = nowIso();
+      const deckId = id();
+      await db.run(
+        'INSERT INTO decks (id, user_id, title, description, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [deckId, user.id, String(row.title || 'Набор слов').slice(0, 80), String(row.description || '').slice(0, 300), 'shared', stamp, stamp],
+      );
+      let added = 0;
+      let skipped = 0;
+      for (const item of snapshot.slice(0, MAX_BULK_IMPORT_LINES)) {
+        const hanzi = String(item?.hanzi || '').trim().slice(0, 60);
+        const translation = String(item?.translation || '').trim().slice(0, 200);
+        const pinyin = String(item?.pinyin || '—').trim().slice(0, 120);
+        if (!hanzi || !translation) continue;
+        const existing = await db.get('SELECT id FROM cards WHERE user_id = ? AND hanzi = ?', [user.id, hanzi]);
+        if (existing) {
+          skipped += 1;
+          await linkCardToDeck(deckId, existing.id, stamp);
+          continue;
+        }
+        const cardId = id();
+        const examples = item.example_zh || item.example_ru
+          ? [{ zh: String(item.example_zh || ''), ru: String(item.example_ru || '') }]
+          : [];
+        await db.run(
+          `INSERT INTO cards
+            (id, user_id, dict_id, hanzi, pinyin, translation, examples, notes, ease, interval_days, repetitions, due_at, lapses, created_at, updated_at, origin)
+            VALUES (?, ?, NULL, ?, ?, ?, ?, '', 2.5, 0, 0, ?, 0, ?, ?, 'custom')`,
+          [cardId, user.id, hanzi, pinyin, translation, JSON.stringify(examples), stamp, stamp, stamp],
+        );
+        added += 1;
+        await linkCardToDeck(deckId, cardId, stamp);
+      }
+      if (cloneKind === 'list') await db.run('UPDATE shared_snapshots SET clone_count = clone_count + 1 WHERE code = ?', [row.code]);
+      else await db.run('UPDATE shared_decks SET clone_count = clone_count + 1 WHERE code = ?', [row.code]);
+      const cards = await db.all('SELECT * FROM cards WHERE user_id = ? ORDER BY created_at DESC', [user.id]);
+      const decks = await listUserDecks(user.id);
+      return send(res, 200, {
+        kind: cloneKind,
+        added,
+        skipped,
+        deck: decks.find((d) => d.id === deckId) || null,
+        cards: cards.map(publicCard),
+        decks,
+      });
+    }
+
+    const shareGetMatch = pathname.match(/^\/api\/share\/([a-zA-Z0-9_-]{6,32})$/);
+    if (shareGetMatch && method === 'GET') {
+      if (!checkRateLimit(req, 'share-get', 60)) {
+        return send(res, 429, { error: 'Слишком много запросов. Попробуй чуть позже.' });
+      }
+      let kind = 'deck';
+      let row = await db.get('SELECT code, title, description, snapshot_json, clone_count FROM shared_decks WHERE code = ? AND is_active = 1', [shareGetMatch[1]]);
+      if (!row) {
+        row = await db.get('SELECT code, kind, title, description, snapshot_json, clone_count FROM shared_snapshots WHERE code = ? AND is_active = 1', [shareGetMatch[1]]);
+        if (row) kind = row.kind === 'list' ? 'list' : 'word';
+      }
+      if (!row) return send(res, 404, { error: 'Ссылка не работает: её отозвали или она устарела' });
+      let cards = [];
+      try { cards = JSON.parse(row.snapshot_json || '[]'); } catch { cards = []; }
+      return send(res, 200, {
+        code: row.code,
+        kind,
+        title: row.title,
+        description: row.description || '',
+        cards,
+        cardCount: cards.length,
+        cloneCount: Number(row.clone_count || 0),
+        previewText: sharePreviewText({ kind, title: row.title, cards }),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/events') {
+      if (!checkRateLimit(req, 'events', 60)) {
+        return send(res, 429, { error: 'Слишком много событий' });
+      }
+      const user = await requireUser(req, res);
+      if (!user) return;
+      const body = await readBody(req);
+      const clean = sanitizeAnalyticsEvent(body.event, body.prop);
+      if (!clean) return send(res, 400, { error: 'Недопустимое событие' });
+      const stamp = nowIso();
+      const dayUtc = stamp.slice(0, 10);
+      const anonId = anonUserHash(user.id);
+      await db.run(
+        'INSERT INTO analytics_events (id, anon_id, event, prop, day_utc, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [id(), anonId, clean.event, clean.prop, dayUtc, stamp],
+      );
+      if (clean.event === 'app_open') {
+        const first = await db.get('SELECT MIN(day_utc) AS first_day FROM analytics_events WHERE anon_id = ?', [anonId]);
+        if (first?.first_day) {
+          const diffDays = Math.floor((Date.parse(dayUtc + 'T00:00:00Z') - Date.parse(first.first_day + 'T00:00:00Z')) / 86_400_000);
+          if (diffDays >= 7) {
+            const already = await db.get("SELECT id FROM analytics_events WHERE anon_id = ? AND event = 'd7_return'", [anonId]);
+            if (!already) {
+              await db.run(
+                "INSERT INTO analytics_events (id, anon_id, event, prop, day_utc, created_at) VALUES (?, ?, 'd7_return', '', ?, ?)",
+                [id(), anonId, dayUtc, stamp],
+              );
+            }
+          }
+        }
+      }
+      return send(res, 200, { ok: true });
+    }
+
+    if (method === 'GET' && pathname === '/api/internal/funnel') {
+      if (!validFunnelToken(req)) {
+        return send(res, 404, { error: 'Нет такого запроса' });
+      }
+      const byEvent = await db.all(
+        'SELECT event, prop, COUNT(*) AS total, COUNT(DISTINCT anon_id) AS unique_users FROM analytics_events GROUP BY event, prop ORDER BY event, total DESC',
+      );
+      const byDay = await db.all(
+        'SELECT day_utc, event, COUNT(*) AS total, COUNT(DISTINCT anon_id) AS unique_users FROM analytics_events GROUP BY day_utc, event ORDER BY day_utc DESC LIMIT 200',
+      );
+      return send(res, 200, { byEvent, byDay });
+    }
+
     return send(res, 404, { error: 'Нет такого запроса' });
   }
 
@@ -1538,33 +2321,49 @@ export async function createApp({
       const url = new URL(req.url || '/', 'http://localhost');
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
 
+      function serveStatic(file, cacheControl) {
+        const stat = fs.statSync(file);
+        const ext = path.extname(file);
+        const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+        const headers = {
+          'Content-Type': MIME[ext] || 'application/octet-stream',
+          'Cache-Control': cacheControl,
+          ETag: etag,
+        };
+        if (req.headers['if-none-match'] === etag && cacheControl !== 'no-store') {
+          res.writeHead(304, headers);
+          res.end();
+          return;
+        }
+        res.writeHead(200, headers);
+        fs.createReadStream(file).pipe(res);
+      }
+
       if (url.pathname.startsWith('/shared/')) {
         const file = path.normalize(path.join(ROOT, url.pathname));
         if (!file.startsWith(path.join(ROOT, 'shared')) || !fs.existsSync(file)) {
           return send(res, 404, 'Не найдено');
         }
-        const ext = path.extname(file);
-        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-        fs.createReadStream(file).pipe(res);
+        serveStatic(file, 'no-cache');
         return;
       }
 
       if (url.pathname === '/vendor/hanzi-writer.js') {
         const file = path.join(ROOT, 'node_modules', 'hanzi-writer', 'dist', 'index.esm.js');
         if (!fs.existsSync(file)) return send(res, 404, 'Не найдено');
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
-        fs.createReadStream(file).pipe(res);
+        serveStatic(file, 'public, max-age=86400');
         return;
       }
 
       const file = safeFile(url.pathname);
       if (file && fs.existsSync(file) && fs.statSync(file).isFile()) {
         const ext = path.extname(file);
-        const cache = ['.html', '.webmanifest'].includes(ext) || url.pathname === '/sw.js'
-          ? 'no-cache'
-          : 'public, max-age=3600';
-        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
-        fs.createReadStream(file).pipe(res);
+        const cache = url.pathname === '/sw.js'
+          ? 'no-store'
+          : ['.html', '.webmanifest', '.js', '.css'].includes(ext)
+            ? 'no-cache'
+            : 'public, max-age=3600';
+        serveStatic(file, cache);
         return;
       }
 

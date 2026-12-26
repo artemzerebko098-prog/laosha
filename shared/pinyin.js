@@ -138,6 +138,12 @@ export function suggestWords(dictionary, query, limit = 8) {
       else if (word.plain.startsWith(q)) score = 700;
       else if (syl.some((s) => s === q)) score = 640;
       else if (q.length >= 2 && word.plain.includes(q)) score = 400;
+      if (!score && word.plain.includes('v')) {
+        const plainU = word.plain.replace(/v/g, 'u');
+        if (plainU === q) score = 1050;
+        else if (plainU.startsWith(q)) score = 680;
+        else if (q.length >= 2 && plainU.includes(q)) score = 380;
+      }
     }
     if (score) scored.push({ word, score, len: word.plain.length, hsk: word.hsk, tone: toneKey(word) });
   }
@@ -150,4 +156,55 @@ export function suggestWords(dictionary, query, limit = 8) {
     || a.word.hanzi.localeCompare(b.word.hanzi, 'zh')
   ));
   return scored.slice(0, limit).map((item) => item.word);
+}
+
+/* Разбивка пиньиня слова на слоги, чтобы в прописях под каждым знаком стоял его собственный слог. */
+const SYLLABLE_INITIALS = ['zh', 'ch', 'sh', 'b', 'p', 'm', 'f', 'd', 't', 'n', 'l', 'g', 'k', 'h', 'j', 'q', 'x', 'r', 'z', 'c', 's', 'y', 'w'];
+const SYLLABLE_FINALS = ['a', 'o', 'e', 'ai', 'ei', 'ao', 'ou', 'an', 'en', 'ang', 'eng', 'ong', 'i', 'ia', 'ie', 'iao', 'iu', 'ian', 'in', 'iang', 'ing', 'iong', 'u', 'ua', 'uo', 'uai', 'ui', 'uan', 'un', 'uang', 'ueng', 'v', 've', 'van', 'vn', 'ue', 'er', 'ng', 'm'];
+const VALID_SYLLABLES = new Set(SYLLABLE_FINALS);
+for (const initial of SYLLABLE_INITIALS) for (const final of SYLLABLE_FINALS) VALID_SYLLABLES.add(initial + final);
+for (const extra of ['yo', 'lo', 'dia', 'rua']) VALID_SYLLABLES.add(extra);
+const SYLLABLE_LETTER = /[a-zA-ZüÜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜńňǹḿêếề]/u;
+const SYLLABLE_SEPARATOR = /[\s'\u2019\u02bc\-\u2010\u2011\u2013·,.;:!?，。？！、0-9]/u;
+
+function plainSyllableChar(ch) {
+  const lower = ch.toLowerCase();
+  return MARKS[lower] ? MARKS[lower][0] : lower;
+}
+
+export function splitPinyinSyllables(pinyin) {
+  const src = String(pinyin || '').normalize('NFC');
+  const spans = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (SYLLABLE_SEPARATOR.test(ch)) { i += 1; continue; }
+    if (!SYLLABLE_LETTER.test(ch)) { i += 1; continue; }
+    let best = -1;
+    let plain = '';
+    for (let j = i; j < src.length && SYLLABLE_LETTER.test(src[j]); j += 1) {
+      plain += plainSyllableChar(src[j]);
+      if (VALID_SYLLABLES.has(plain)) best = j;
+    }
+    if (best < 0) return null;
+    const after = src[best + 1];
+    if ((after === 'r' || after === 'R') && (!src[best + 2] || !SYLLABLE_LETTER.test(src[best + 2]))) best += 1;
+    spans.push(src.slice(i, best + 1));
+    i = best + 1;
+  }
+  return spans;
+}
+
+/** Пиньинь по знакам: массив слогов той же длины, что и число иероглифов, либо null (тогда показываем пиньинь слова целиком). */
+export function pinyinPerCharacter(hanzi, pinyin) {
+  const chars = [...String(hanzi || '')].filter((ch) => /\p{Script=Han}/u.test(ch));
+  if (!chars.length) return null;
+  const syllables = splitPinyinSyllables(pinyin);
+  if (!syllables || syllables.length !== chars.length) return null;
+  return syllables;
+}
+
+export function pinyinForCharacter(hanzi, pinyin, charIndex = 0) {
+  const perChar = pinyinPerCharacter(hanzi, pinyin);
+  return perChar ? perChar[charIndex] || perChar[0] : String(pinyin || '');
 }

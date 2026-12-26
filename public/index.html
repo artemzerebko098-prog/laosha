@@ -30,11 +30,72 @@
   </script>
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/app.css">
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <!-- Шрифты подгружаются после старта страницы, чтобы не вешать индикатор загрузки WebView, если fonts.googleapis.com недоступен или тормозит. -->
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;700&display=swap"></noscript>
+  <script>
+    window.addEventListener('load', function () {
+      window.setTimeout(function () {
+        var link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;700&display=swap';
+        document.head.appendChild(link);
+      }, 60);
+    }, { once: true });
+  </script>
+  <script>
+    /* Запоминаем адрес запуска до любых скриптов: MAX кладёт стартовые данные в #WebAppData=..., Telegram — в #tgWebAppData=... */
+    window.__laoshaLaunch = { hash: location.hash, search: location.search };
+    window.__laoshaBoot = { step: 'html', err: '' };
+    (function () {
+      function noteErr(msg) {
+        if (!window.__laoshaBoot || window.__laoshaBoot.step === 'ready' || window.__laoshaBoot.err) return;
+        window.__laoshaBoot.err = String(msg || 'error').replace(/\s+/g, ' ').slice(0, 120);
+      }
+      window.addEventListener('error', function (e) {
+        var msg = e && (e.message || (e.target && e.target.src ? 'load:' + String(e.target.src).split('/').pop() : ''));
+        noteErr(msg || 'script');
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e && e.reason;
+        noteErr(r && r.message ? r.message : String(r || 'promise'));
+      });
+      window.__laoshaRetry = function () {
+        try {
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              return Promise.all(regs.map(function (r) { return r.update().catch(function () {}); }));
+            }).finally(function () { location.reload(); });
+            return;
+          }
+        } catch (e) {}
+        location.reload();
+      };
+      /* Если основной скрипт не запустился (старый WebView, сбой сети), показываем понятный экран вместо пустоты. */
+      window.setTimeout(function () {
+        var view = document.getElementById('view');
+        if (view && !view.firstElementChild && !view.textContent.trim()) {
+          var b = window.__laoshaBoot || {};
+          var code = (b.step || 'html') + (b.err ? ' · ' + b.err : '');
+          var p = document.createElement('p');
+          p.className = 'empty';
+          p.appendChild(document.createTextNode('Лаоша не успела открыться. Проверь интернет и '));
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'попробуй ещё раз';
+          btn.style.cssText = 'background:none;border:none;padding:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer';
+          btn.onclick = window.__laoshaRetry;
+          p.appendChild(btn);
+          p.appendChild(document.createTextNode('.'));
+          var meta = document.createElement('span');
+          meta.style.cssText = 'display:block;margin-top:10px;font-size:12px;opacity:0.55;word-break:break-word';
+          meta.textContent = 'Код: ' + code;
+          p.appendChild(meta);
+          view.appendChild(p);
+        }
+      }, 9000);
+    })();
+  </script>
 </head>
 <body>
   <div class="stage">
@@ -43,6 +104,12 @@
       <p class="desk-kicker">китайский без спешки</p>
       <h1>Лаоша</h1>
       <p>Иероглифы, тоны и короткие уроки. В гостевом режиме прогресс хранится на этом устройстве. Войди, чтобы открыть колоду на другом.</p>
+      <div class="desk-shortcuts" aria-label="Горячие клавиши">
+        <span><kbd>Ctrl+K</kbd> поиск по словарю</span>
+        <span><kbd>Enter</kbd> перевернуть / далее</span>
+        <span><kbd>1–4</kbd> оценка или ответ</span>
+        <span><kbd>Ctrl+Enter</kbd> сохранить форму</span>
+      </div>
     </aside>
     <div class="app" id="app">
       <header class="app-header">

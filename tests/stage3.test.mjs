@@ -17,7 +17,7 @@ test('stage 3 ships transparent mascot emotions and illustrated game covers', ()
     'public/img/laosha-support.png',
     'public/img/laosha-write.png',
     'public/img/laosha-teach.png',
-    'public/img/game-catch.jpg',
+    'public/img/game-tones.svg',
     'public/img/game-lanterns.jpg',
     'public/img/game-mahjong.jpg',
   ];
@@ -47,10 +47,10 @@ test('stage 3 palette, typography, cache and icon wiring match the audit', () =>
   assert.match(css, /Noto Sans SC/);
   assert.match(html, /Manrope:wght@400;500;600;700;800/);
   assert.match(html, /Noto\+Sans\+SC:wght@400;500;700/);
-  assert.match(sw, /laosha-shell-v13/);
+  assert.match(sw, /laosha-shell-v24/);
   assert.match(sw, /\/img\/laosha-write\.png/);
   assert.match(sw, /\/img\/game-mahjong\.jpg/);
-  assert.match(arcade, /game-catch\.jpg/);
+  assert.match(arcade, /game-tones\.svg/);
   assert.match(arcade, /game-lanterns\.jpg/);
   assert.match(arcade, /game-mahjong\.jpg/);
   assert.doesNotMatch(arcade, /🏮|✨|🀄/);

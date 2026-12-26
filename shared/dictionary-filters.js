@@ -20,8 +20,17 @@ export const DICTIONARY_LEVEL_FILTERS = [
   { id: 'custom', label: 'Мои слова' },
 ];
 
+/**
+ * «Мои слова» — всё, что человек добавил сам: и набранное вручную, и выбранное из подсказок словаря.
+ * У таких карточек origin = 'custom' (даже если есть dictId для связи со словарём).
+ * Старые записи без origin считаем своими, только если у них нет dictId.
+ */
 export function isCustomCard(card) {
-  return !card?.dictId && !card?.dict_id;
+  if (!card) return false;
+  const origin = card.origin || null;
+  if (origin === 'custom') return true;
+  if (origin) return false;
+  return !card.dictId && !card.dict_id;
 }
 
 export function isFavoriteCard(card) {
@@ -79,4 +88,27 @@ export function dictionaryCounts(cards = [], now = Date.now()) {
     custom: filterDictionaryCards(cards, 'custom', now).length,
     due: knowledge.due,
   };
+}
+
+export const PRIMARY_DICT_TABS = [
+  { id: 'all', label: 'Все' },
+  { id: 'decks', label: 'Наборы' },
+  { id: 'favorites', label: 'Избранное' },
+  { id: 'filters', label: 'Фильтры' },
+];
+
+export const SECONDARY_DICT_FILTERS = [
+  { id: 'custom', label: 'Мои слова', group: 'source' },
+  { id: 'due', label: 'К повторению', group: 'status' },
+  { id: 'learning', label: 'Учу', group: 'status' },
+  { id: 'reinforcing', label: 'Закрепляю', group: 'status' },
+  { id: 'hard', label: 'Сложные', group: 'status' },
+  { id: 'mastered', label: 'Знаю', group: 'status' },
+  { id: 'hsk1', label: 'HSK 1', group: 'level' },
+  { id: 'hsk2', label: 'HSK 2', group: 'level' },
+  { id: 'new', label: 'Ещё не открывал', group: 'level' },
+];
+
+export function isSecondaryFilter(filter) {
+  return SECONDARY_DICT_FILTERS.some((item) => item.id === filter);
 }

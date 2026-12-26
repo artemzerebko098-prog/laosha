@@ -41,13 +41,27 @@ export function remainingMinutes({ daily = {}, goal = 5, due = 0, hasLesson = fa
   return Math.max(1, Math.min(plan.minutes + 4, minutes || 1));
 }
 
+/**
+ * Состояния главной:
+ * 1 — новичок без уроков и без своих слов (зовём в первый урок),
+ * 2 — пройден ровно один урок, 3 — обычный день, 4 — план дня закрыт,
+ * 5 — уроков ещё нет, но человек учит свои слова (есть слова в колоде или выбрана цель «Учить свои слова»).
+ */
+export const TODAY_SELF_STUDY = 5;
+
 export function resolveTodayState({
   lessonsCompleted = 0,
   daily = {},
   dailyGoal = 5,
+  customCount = 0,
+  studyGoal = null,
 } = {}) {
   const completed = Number(lessonsCompleted) || 0;
-  if (completed <= 0) return 1;
+  if (completed <= 0) {
+    // Слово 你好 из знакомства и слова уроков не считаются: смотрим только на слова, добавленные самим человеком.
+    if ((Number(customCount) || 0) > 0 || studyGoal === 'custom') return TODAY_SELF_STUDY;
+    return 1;
+  }
   if (dailyPlanDone(daily, dailyGoal)) return 4;
   if (completed === 1) return 2;
   return 3;
@@ -156,5 +170,47 @@ export function todayCopy(state, { wordCount = 9, greeting = 'Добрый де�
     kicker: greeting,
     title: `${greeting}. Осталось около ${remaining} мин`,
     cta: 'Начать занятие',
+  };
+}
+
+function wordsLabel(n) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'слово';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'слова';
+  return 'слов';
+}
+
+/** Тексты и кнопки главной для самостоятельных занятий (состояние 5). */
+export function selfStudyHome({ cardCount = 0, due = 0 } = {}) {
+  const cards = Number(cardCount) || 0;
+  const waiting = Number(due) || 0;
+  if (cards <= 0) {
+    return {
+      kicker: 'свои слова',
+      title: 'Добавь первое слово',
+      lede: 'Пиши пиньинь без тонов — Лаоша подскажет иероглиф и перевод.',
+      primary: { action: 'add-word', label: '＋ Добавить первое слово' },
+      secondary: [],
+      lessonLink: 'или начать урок 1',
+    };
+  }
+  if (waiting > 0) {
+    return {
+      kicker: 'свои слова',
+      title: `К повторению: ${waiting} ${wordsLabel(waiting)}`,
+      lede: `В колоде ${cards} ${wordsLabel(cards)}. Повтори то, что пора освежить, или добавь новое слово.`,
+      primary: { action: 'start-review', label: 'Начать повторение' },
+      secondary: [{ action: 'add-word', label: '＋ Добавить слово' }],
+      lessonLink: 'Хочешь пройти курс — начни урок 1',
+    };
+  }
+  return {
+    kicker: 'свои слова',
+    title: 'На сегодня всё повторено',
+    lede: `В колоде ${cards} ${wordsLabel(cards)}. Можно добавить новое слово или потренироваться.`,
+    primary: { action: 'add-word', label: '＋ Добавить слово' },
+    secondary: [{ action: 'start-flashcards', label: 'Повторить карточки' }],
+    lessonLink: 'Хочешь пройти курс — начни урок 1',
   };
 }

@@ -193,5 +193,74 @@ export function emptyPracticeCopy(scope = 'studied') {
   if (scope === 'free') {
     return 'В свободной практике пока не нашлось подходящих слов. Попробуй другой режим.';
   }
-  return 'Сначала пройди урок 1 — слова попадут в колоду после зачёта. Можно также включить свободную практику, если хочешь заниматься словами всего курса.';
+  return 'Добавь свои слова или пройди урок 1 — слова попадут в колоду после зачёта. Можно также включить свободную практику со словами всего курса.';
+}
+
+/** Пустое состояние игры, когда слов меньше четырёх: оба пути — свои слова и урок 1. */
+export function emptyGameCopy(scope = 'studied') {
+  if (scope === 'free') return 'Для игры нужно хотя бы 4 слова. Добавь свои слова, а потом возвращайся.';
+  return 'Для игры нужно хотя бы 4 слова. Добавь свои слова или пройди урок 1 — или включи свободную практику.';
+}
+
+export const QUIZ_PROMPTS = {
+  'hanzi-ru': 'Выбери правильный перевод',
+  'ru-hanzi': 'Выбери подходящее слово',
+  'hanzi-py': 'Выбери правильный пиньинь',
+};
+
+/**
+ * Итог тренировки карточек.
+ * stoppedEarly — нажали «Завершить и сохранить», пока в очереди ещё были карточки.
+ */
+export function reviewSummary({ reviewed = 0, stoppedEarly = false, remaining = 0, mode = 'review' } = {}) {
+  const left = Math.max(0, Number(remaining) || 0);
+  const done = Math.max(0, Number(reviewed) || 0);
+  if (stoppedEarly && left > 0) {
+    return {
+      kind: 'stopped',
+      eyebrow: 'тренировка остановлена',
+      title: `Тренировка остановлена · осталось ${left}`,
+      text: done
+        ? `Повторено ${done}. Оценки сохранены, остальные карточки подождут.`
+        : 'Оценки пока не ставились — карточки остались в очереди.',
+      primary: 'continue',
+    };
+  }
+  if (done > 0) {
+    return {
+      kind: 'done',
+      eyebrow: 'сессия закончена',
+      title: mode === 'flashcards' ? 'Карточки пройдены' : 'Всё на сегодня повторено',
+      text: `Повторено ${done}. Следующий срок уже записан.`,
+      primary: 'back',
+    };
+  }
+  return {
+    kind: 'empty',
+    eyebrow: 'повторение',
+    title: 'Пока нечего повторять',
+    text: 'Сейчас нет карточек к повторению.',
+    primary: 'back',
+  };
+}
+
+/** Текст пустого списка словаря: поиск/фильтр без совпадений или словарь пуст совсем. */
+export function emptyDictionaryState({ query = '', filter = 'all', totalCards = 0, customCards = 0 } = {}) {
+  const q = String(query || '').trim();
+  if (q) return { kind: 'search', text: 'По этому запросу ничего не найдено', clear: true, add: true };
+  if (filter === 'new') return { kind: 'filter', text: 'Все слова курса из открытых уроков уже в словаре', clear: false, add: false };
+  if (totalCards <= 0) return { kind: 'empty', text: 'Пока нет слов — добавь первое', clear: false, add: true };
+  if (filter === 'custom' && customCards <= 0) return { kind: 'filter', text: 'Своих слов пока нет — добавь первое', clear: false, add: true };
+  if (filter && filter !== 'all') return { kind: 'filter', text: 'В этом разделе пока пусто', clear: true, add: false };
+  return { kind: 'empty', text: 'Пока нет слов — добавь первое', clear: false, add: true };
+}
+
+/** Свободная тренировка карточек: вся колода целиком в перемешанном порядке (без искусственного лимита). */
+export function buildFlashcardQueue(cards = [], rng = Math.random) {
+  const arr = Array.isArray(cards) ? [...cards] : [];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }

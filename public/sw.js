@@ -67,7 +67,6 @@ const SHELL = [
   '/img/game-tones.svg',
   '/img/game-lanterns.jpg',
   '/img/game-mahjong.jpg',
-  '/img/warrior-10.webp',
 ];
 
 self.addEventListener('install', (event) => {

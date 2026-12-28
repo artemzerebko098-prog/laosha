@@ -160,5 +160,5 @@ test('俄罗斯 pinyin is capitalized and suggestion hanzi stays on one line', (
   const css = read('../public/css/app.css');
   assert.match(css, /\.suggest \.hz \{[^}]*white-space: nowrap/);
   assert.ok(css.includes('max-width: 640px'));
-  assert.ok(read('../public/sw.js').includes('laosha-shell-v25'));
+  assert.ok(read('../public/sw.js').includes('laosha-shell-v26'));
 });

@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v25';
+const CACHE = 'laosha-shell-v26';
 const SHELL = [
   '/',
   '/index.html',
@@ -126,14 +126,16 @@ async function cachedFallback(cache, request) {
    а кэш текущей версии отдаём только при реальном обрыве сети (офлайн). */
 async function networkFirstModule(request) {
   const cache = await caches.open(CACHE);
-  try {
-    const fresh = await fetch(new Request(request, { cache: 'no-cache' }));
-    if (isCacheable(fresh) && request.method === 'GET') {
-      cache.put(request, fresh.clone()).catch(() => {});
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fresh = await fetch(new Request(request, { cache: 'no-cache' }));
+      if (isCacheable(fresh) && request.method === 'GET') {
+        cache.put(request, fresh.clone()).catch(() => {});
+      }
+      if (fresh && (fresh.ok || fresh.type === 'opaqueredirect')) return fresh;
+    } catch {
+      // retry once on transient network hiccup before falling back to cache
     }
-    if (fresh && (fresh.ok || fresh.type === 'opaqueredirect')) return fresh;
-  } catch {
-    // offline fallback below
   }
   const fallback = await cachedFallback(cache, request);
   if (fallback) return fallback;

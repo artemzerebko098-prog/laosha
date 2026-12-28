@@ -342,7 +342,7 @@ test('anonymous funnel analytics enforces allow-list, stores zero PDn, and prote
 
 test('sw.js is bumped to laosha-shell-v24 with new shared modules and preserves MAX launch fixes', () => {
   const sw = fs.readFileSync(path.join(process.cwd(), 'public/sw.js'), 'utf8');
-  assert.match(sw, /laosha-shell-v24/);
+  assert.match(sw, /laosha-shell-v26/);
   assert.match(sw, /NETWORK_TIMEOUT_MS = 3500/);
   for (const mod of ['/shared/bulk-import.js', '/shared/pinyin-check.js', '/shared/deeplinks.js', '/shared/analytics.js']) {
     assert.ok(sw.includes(mod), `sw.js precaches ${mod}`);

@@ -242,7 +242,7 @@ test('onboarding goal fork: two goals, persisted preference, returning users unt
 
 test('audit 4 block A keeps MAX launch fixes and bumps the shell cache', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /laosha-shell-v24/);
+  assert.match(sw, /laosha-shell-v26/);
   assert.match(sw, /NETWORK_TIMEOUT_MS = 3500/);
   assert.ok(fs.existsSync(path.join(ROOT, 'public/js/platform.js')));
   assert.ok(fs.existsSync(path.join(ROOT, 'public/js/storage.js')));

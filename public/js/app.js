@@ -25,7 +25,7 @@ import {
 } from '/shared/dictionary-filters.js';
 import { parseBulkLines, MAX_BULK_IMPORT_LINES } from '/shared/bulk-import.js';
 import { checkPinyinAnswer } from '/shared/pinyin-check.js';
-import { parseStartParam, resolveDeepLink } from '/shared/deeplinks.js';
+import { parseStartParam, parseWordPrefill, resolveDeepLink } from '/shared/deeplinks.js';
 import { bulkCountBucket } from '/shared/analytics.js';
 import { buildListeningSession } from '/shared/listening.js';
 import {
@@ -3235,6 +3235,53 @@ async function openSharedDeck(code) {
   render();
 }
 
+
+function openSiteDeck(deck) {
+  if (!deck) return;
+  state.view = 'sharedDeck';
+  state.sharedDeck = {
+    code: null,
+    siteDeckSlug: deck.slug,
+    loading: false,
+    error: '',
+    data: {
+      kind: 'deck',
+      title: deck.title,
+      description: deck.description,
+      cardCount: deck.words.length,
+      cards: deck.words.map((w) => ({
+        hanzi: w.hanzi,
+        pinyin: w.pinyin,
+        translation: w.translation,
+        example_zh: w.example_zh || '',
+        example_ru: w.example_ru || '',
+      })),
+    },
+  };
+  render();
+}
+
+async function resolveWordPrefillForSheet(slug = '') {
+  const fromUrl = parseWordPrefill({ launch: window.__laoshaLaunch, location });
+  if (fromUrl.hanzi && fromUrl.pinyin && fromUrl.translation) return fromUrl;
+  const lookupKey = fromUrl.hanzi || fromUrl.slug || slug;
+  if (!lookupKey) return fromUrl;
+  try {
+    const data = await api(`/api/dictionary/lookup?q=${encodeURIComponent(lookupKey)}`);
+    const items = data.items || [];
+    const hit = items.find((it) => it.hanzi === fromUrl.hanzi || it.id === lookupKey) || items[0];
+    if (hit) {
+      return {
+        hanzi: fromUrl.hanzi || hit.hanzi || '',
+        pinyin: fromUrl.pinyin || hit.pinyin || '',
+        translation: fromUrl.translation || hit.ru || hit.translation || '',
+        slug: fromUrl.slug || slug,
+      };
+    }
+  } catch { /* fallback to whatever URL params had */ }
+  return fromUrl;
+}
+
 function openMiniCheck(pack) {
   state.miniCheck = { pack, index: 0, picked: null, score: 0, done: false, missed: [] };
   state.view = 'miniCheck';
@@ -3330,7 +3377,7 @@ function wordDetailSheet(card) {
   });
 }
 
-function wordSheet(card = null, { prefill = '' } = {}) {
+function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', translation = '' } = {}) {
   const hasExtras = Boolean(card && ((card.examples || []).some((item) => item.zh || item.ru) || (card.notes || '').trim()));
   openSheet(card ? 'Слово' : 'Новое слово', `
     ${card ? '<p class="lede">Можно поправить иероглиф, пиньинь, перевод и примеры.</p>' : ''}
@@ -3339,10 +3386,10 @@ function wordSheet(card = null, { prefill = '' } = {}) {
         <div class="field"><label for="pinyin-query">Найди слово: пиньинь без тонов, цифры тонов или иероглиф</label><input id="pinyin-query" autocomplete="off" placeholder="Например: ma, nihao, xie xie" value="${esc(prefill)}"></div>
         <div class="preview-py" id="py-preview"></div>
         <div class="suggest" id="suggest"></div>`}
-      <div class="field"><label for="f-hanzi">Иероглиф</label><input id="f-hanzi" value="${esc(card?.hanzi || '')}" autocomplete="off"></div>
+      <div class="field"><label for="f-hanzi">Иероглиф</label><input id="f-hanzi" value="${esc(card?.hanzi || hanzi || '')}" autocomplete="off"></div>
       <div class="word-form-pair">
-        <div class="field"><label for="f-pinyin">Пиньинь</label><input id="f-pinyin" value="${esc(card?.pinyin || '')}" autocomplete="off"></div>
-        <div class="field"><label for="f-ru">Перевод</label><input id="f-ru" value="${esc(card?.translation || '')}" autocomplete="off"></div>
+        <div class="field"><label for="f-pinyin">Пиньинь</label><input id="f-pinyin" value="${esc(card?.pinyin || pinyin || '')}" autocomplete="off"></div>
+        <div class="field"><label for="f-ru">Перевод</label><input id="f-ru" value="${esc(card?.translation || translation || '')}" autocomplete="off"></div>
       </div>
       ${!card && state.decks.length ? `<div class="field"><label for="f-deck">Набор (по желанию)</label><select id="f-deck"><option value="">Без набора</option>${state.decks.map((d) => `<option value="${esc(d.id)}" ${d.id === state.activeDeckId ? 'selected' : ''}>${esc(d.title)}</option>`).join('')}</select></div>` : ''}
       <details class="word-extra" ${hasExtras ? 'open' : ''}>
@@ -4295,6 +4342,30 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'minicheck-save-all') {
     await saveMiniCheckWords(false);
+    return;
+  }
+  if (target.dataset.action === 'clone-shared-deck' && state.sharedDeck?.siteDeckSlug && state.sharedDeck?.data?.cards?.length) {
+    try {
+      const sdData = state.sharedDeck.data;
+      const data = await api('/api/cards/bulk', {
+        method: 'POST',
+        body: {
+          items: sdData.cards.map((c) => ({ hanzi: c.hanzi, pinyin: c.pinyin, translation: c.translation })),
+          newDeckTitle: sdData.title,
+        },
+      });
+      rememberCards(data.cards);
+      state.decks = data.decks || state.decks;
+      trackEvent('site_deck_imported', state.sharedDeck.siteDeckSlug);
+      toast(`Набор «${sdData.title}» сохранён`);
+      state.sharedDeck = { ...state.sharedDeck, saved: true, savedDeckId: data.deck?.id || null };
+      state.view = 'words';
+      state.wordTab = 'decks';
+      state.activeDeckId = data.deck?.id || null;
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
     return;
   }
   if (target.dataset.action === 'clone-shared-deck' && state.sharedDeck?.code) {
@@ -5468,17 +5539,20 @@ async function boot() {
 
     if (deepLink?.kind === 'share') {
       await openSharedDeck(deepLink.code);
+    } else if (deepLink?.kind === 'deck') {
+      openSiteDeck(deepLink.deck);
     } else if (deepLink?.kind === 'pack') {
       openMiniCheck(deepLink.pack);
     } else if (deepLink?.kind === 'import') {
       state.view = 'words';
       render();
       bulkImportSheet();
-    } else if (deepLink?.kind === 'custom') {
+    } else if (deepLink?.kind === 'word' || deepLink?.kind === 'custom') {
       store.set('laosha.studyGoal', 'custom');
       state.view = 'today';
       render();
-      wordSheet();
+      const pre = await resolveWordPrefillForSheet(deepLink.kind === 'word' ? deepLink.slug : '');
+      wordSheet(null, { hanzi: pre.hanzi, pinyin: pre.pinyin, translation: pre.translation });
     } else {
       render();
     }
@@ -5490,7 +5564,7 @@ async function boot() {
       if (next?.kind === 'share') openSharedDeck(next.code);
     });
 
-    const bypassTour = deepLink && (deepLink.kind === 'share' || deepLink.kind === 'pack' || deepLink.kind === 'import' || deepLink.kind === 'custom');
+    const bypassTour = deepLink && (deepLink.kind === 'share' || deepLink.kind === 'deck' || deepLink.kind === 'pack' || deepLink.kind === 'import' || deepLink.kind === 'word' || deepLink.kind === 'custom');
     if (!bypassTour && shouldShowTour() && !state.user?.prefs?.onboardingDone) {
       startTour({
         speak: (text, rate) => play(text, rate),

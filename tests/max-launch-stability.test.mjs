@@ -72,9 +72,9 @@ test('every static and dynamic import from public/js/app.js resolves to an exist
   assert.ok(visited.size >= 40, `expected >= 40 modules in graph, got ${visited.size}`);
 });
 
-test('sw.js uses laosha-shell-v25, cache:reload precache, and avoids 3.5s mixed-version fallback for JS modules', () => {
+test('sw.js uses laosha-shell-v26, cache:reload precache, and avoids 3.5s mixed-version fallback for JS modules', () => {
   const sw = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8');
-  assert.match(sw, /const CACHE = 'laosha-shell-v25'/);
+  assert.match(sw, /const CACHE = 'laosha-shell-v26'/);
   assert.match(sw, /cache:\s*'reload'/);
   assert.match(sw, /function isJsModule/);
   assert.match(sw, /networkFirstModule/);

@@ -122,6 +122,9 @@ import {
 import {
   createMahjongSession, mountMahjong, refreshMahjongHud, renderMahjong, startMahjongRound, unmountMahjong,
 } from './mahjong.js';
+import {
+  createMarathonSession, handleMarathonAction, mountMarathon, renderMarathon, unmountMarathon,
+} from './marathon.js';
 import { isMuted, setMuted, toggleMuted, unlockAudio } from './sfx.js';
 
 let tg = null; /* Telegram WebApp, если приложение открыто в Telegram */
@@ -173,6 +176,7 @@ const state = {
   game: null,
   lanterns: null,
   mahjong: null,
+  marathon: null,
   studyPane: 'practice',
   theme: readTheme(),
   combo: 0,
@@ -195,6 +199,7 @@ const SUB = {
   tones: 'тоновые горки',
   lanterns: 'лопай фонарики',
   mahjong: 'маджонг-блиц',
+  marathon: 'марафон воина',
   words: 'мой словарь',
   lessons: 'короткие шаги',
   lesson: 'урок',
@@ -2208,6 +2213,7 @@ function currentArcade() {
   if (state.view === 'tones') return state.game;
   if (state.view === 'lanterns') return state.lanterns;
   if (state.view === 'mahjong') return state.mahjong;
+  if (state.view === 'marathon') return state.marathon;
   return null;
 }
 
@@ -2218,6 +2224,7 @@ function leavePractice() {
   unmountTones();
   unmountLanterns();
   unmountMahjong();
+  unmountMarathon();
   view.classList.remove('game-lock');
 }
 
@@ -2282,6 +2289,7 @@ function render() {
   if (state.view !== 'tones') { flushTonesErrors(state.game); unmountTones(); }
   if (state.view !== 'lanterns') unmountLanterns();
   if (state.view !== 'mahjong') { flushMahjongErrors(state.mahjong); unmountMahjong(); }
+  if (state.view !== 'marathon') unmountMarathon();
   const arcade = currentArcade();
   view.classList.toggle('game-lock', Boolean(arcade?.playing));
   view.classList.toggle('has-select-bar', Boolean(state.wordSelectMode && state.view === 'words'));
@@ -2291,7 +2299,7 @@ function render() {
     const active = nav === state.view
       || (nav === 'today' && ['today', 'study'].includes(state.view))
       || (nav === 'practice' && ['practice', 'review', 'quiz', 'listening', 'deckTest', 'builder', 'write', 'words', 'errors'].includes(state.view) && state.wordsFrom !== 'profile')
-      || (nav === 'games' && ['tones', 'lanterns', 'mahjong'].includes(state.view))
+      || (nav === 'games' && ['tones', 'lanterns', 'mahjong', 'marathon'].includes(state.view))
       || (nav === 'lessons' && ['lesson', 'lessonQuiz', 'checkpoint', 'levelTest'].includes(state.view))
       || (nav === 'profile' && state.view === 'placement')
       || (nav === 'profile' && ['faq', 'words'].includes(state.view) && state.wordsFrom === 'profile');
@@ -2309,6 +2317,7 @@ function render() {
     tones: () => renderTones(state.game, { esc, pyHtml }),
     lanterns: () => renderLanterns(state.lanterns, { esc, pyHtml }),
     mahjong: () => renderMahjong(state.mahjong, { esc, pyHtml }),
+    marathon: () => renderMarathon(state.marathon, { esc }),
     words: renderWords,
     errors: renderErrors,
     lessons: renderLessons,
@@ -2334,6 +2343,7 @@ function render() {
   if (state.view === 'tones') bindTones();
   if (state.view === 'lanterns') bindLanterns();
   if (state.view === 'mahjong') bindMahjong();
+  if (state.view === 'marathon') bindMarathon();
 }
 
 function currentWriteCharDone() {
@@ -2548,6 +2558,31 @@ function promptModesFor(gameId) {
   if (gameId === 'lanterns') return [{ id: 'ru', label: 'По переводу' }, { id: 'pinyin', label: 'По пиньиню' }, { id: 'listen', label: 'На слух' }];
   if (gameId === 'mahjong') return [{ id: 'ru', label: 'Перевод' }, { id: 'pinyin', label: 'Пиньинь' }];
   return [{ id: 'ru', label: 'По переводу' }, { id: 'pinyin', label: 'По пиньиню' }];
+}
+
+function bindMarathon() {
+  if (!state.marathon) return;
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'marathon' || !state.marathon) return;
+    mountMarathon(state.marathon, {
+      haptic,
+      onRender: () => render(),
+      onFinish: ({ cleared, level, correct }) => {
+        if (cleared) {
+          praise('game');
+          reportActivity('game', { game: 'marathon', level, score: correct });
+        }
+      },
+    });
+  });
+}
+
+function openMarathon() {
+  leavePractice();
+  const dict = (state.allDictionary && state.allDictionary.length) ? state.allDictionary : state.dictionary;
+  state.marathon = createMarathonSession(dict || []);
+  state.view = 'marathon';
+  render();
 }
 
 function openGameSetup(gameId) {
@@ -4690,6 +4725,10 @@ view.addEventListener('click', async (event) => {
   }
   if (target.dataset.action === 'open-mahjong') {
     openGameSetup('mahjong');
+    return;
+  }
+  if (target.dataset.action === 'open-marathon') {
+    openMarathon();
     return;
   }
   if (target.dataset.action === 'review-game-misses') {

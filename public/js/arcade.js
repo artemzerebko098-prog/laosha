@@ -1,4 +1,5 @@
 import { readHighScore } from '/shared/arcade.js';
+import { currentWarriorStage, getMarathonLevel, loadMarathonProgress } from '/shared/marathon.js';
 import { isMuted } from './sfx.js';
 import { mascotImg } from './mascot.js';
 
@@ -26,6 +27,15 @@ export const GAMES = [
     blurb: 'За 60 секунд собирай пары: иероглиф и перевод или пиньинь.',
     cover: '/img/game-mahjong.jpg',
     tone: 'mahjong',
+  },
+  {
+    id: 'marathon',
+    action: 'open-marathon',
+    title: 'Марафон воина',
+    badge: 'Продвинутая',
+    blurb: '10 уровней на время: прокачай Лаошу от новичка до легендарного воина.',
+    cover: '/img/warrior-10.webp',
+    tone: 'marathon',
   },
 ];
 
@@ -70,7 +80,7 @@ export function renderGamesLobby() {
       <div>
         <p class="eyebrow">игры</p>
         <h2>Игры с Лаошей</h2>
-        <p>Три короткие игры на изученных словах. Свободную практику можно включить отдельно.</p>
+        <p>Три быстрые игры на изученных словах и продвинутый марафон на 10 уровней.</p>
       </div>
     </section>
     <div class="row arcade-tools">
@@ -82,9 +92,16 @@ export function renderGamesLobby() {
         <button class="game-card ${game.tone}" type="button" data-action="${game.action}">
           <img class="game-cover" src="${game.cover}" alt="">
           <span class="game-card-body">
-            <strong>${game.title}</strong>
+            <span class="game-card-title-row">
+              <strong>${game.title}</strong>
+              ${game.badge ? `<span class="game-badge">${game.badge}</span>` : ''}
+            </span>
             <span>${game.blurb}</span>
-            <em>Рекорд: ${readHighScore(game.id)}</em>
+            <em>${game.id === 'marathon' ? (() => {
+              const p = loadMarathonProgress();
+              const stage = currentWarriorStage(p);
+              return `Уровень ${stage}/10 · ${getMarathonLevel(stage).shortRank}`;
+            })() : `Рекорд: ${readHighScore(game.id)}`}</em>
           </span>
         </button>`).join('')}
     </div>`;

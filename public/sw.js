@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v24';
+const CACHE = 'laosha-shell-v25';
 const SHELL = [
   '/',
   '/index.html',
@@ -20,8 +20,10 @@ const SHELL = [
   '/js/tones.js',
   '/js/lanterns.js',
   '/js/mahjong.js',
+  '/js/marathon.js',
   '/shared/arcade.js',
   '/shared/tones-game.js',
+  '/shared/marathon.js',
   '/shared/srs.js',
   '/shared/pinyin.js',
   '/shared/sentences.js',
@@ -65,6 +67,7 @@ const SHELL = [
   '/img/game-tones.svg',
   '/img/game-lanterns.jpg',
   '/img/game-mahjong.jpg',
+  '/img/warrior-10.webp',
 ];
 
 self.addEventListener('install', (event) => {

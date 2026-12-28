@@ -171,7 +171,7 @@ test('no regex lookbehinds in public/js or shared, catcher.js removed, and sw.js
   assert.equal(fs.existsSync(path.join(ROOT, 'public/img/game-tones.svg')), true);
 
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'laosha-shell-v24'/);
+  assert.match(sw, /const CACHE = 'laosha-shell-v25'/);
   assert.ok(sw.includes("'/js/tones.js'"));
   assert.ok(sw.includes("'/shared/tones-game.js'"));
   assert.ok(sw.includes("'/img/game-tones.svg'"));

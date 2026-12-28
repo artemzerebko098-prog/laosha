@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dictionary, dictionaryById, STARTER_IDS } from '../data/dictionary.js';
+import { MARATHON_ART } from './marathon-art.js';
 import { lessons, lessonsById } from '../data/lessons.js';
 import { HSK1_OFFICIAL, HSK2_OFFICIAL } from '../data/hsk-official.js';
 import { lessonsForLevel, parseHskQuery, wordsForLevel } from '../shared/hsk.js';
@@ -60,6 +61,7 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
@@ -2337,6 +2339,12 @@ export async function createApp({
         }
         res.writeHead(200, headers);
         fs.createReadStream(file).pipe(res);
+      }
+
+      if (MARATHON_ART[url.pathname]) {
+        res.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=86400' });
+        res.end(Buffer.from(MARATHON_ART[url.pathname], 'base64'));
+        return;
       }
 
       if (url.pathname.startsWith('/shared/')) {

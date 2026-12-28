@@ -14,6 +14,7 @@ import {
   saveMarathonProgress,
 } from '/shared/marathon.js';
 import { sfx, unlockAudio } from './sfx.js';
+import { openShareSheet, copyText, detectShareHost } from './share.js';
 
 let rafId = null;
 let feedbackTimer = null;
@@ -46,6 +47,17 @@ export function createMarathonSession(dictionary = []) {
     lockHint: '',
     shareNotice: '',
   };
+}
+
+function stopMarathonCountdown() {
+  if (rafId != null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  if (keyHandler) {
+    window.removeEventListener('keydown', keyHandler);
+    keyHandler = null;
+  }
 }
 
 export function unmountMarathon() {
@@ -455,7 +467,10 @@ export function answerMarathonOption(session, idx, callbacks) {
 }
 
 export function mountMarathon(session, callbacks) {
-  unmountMarathon();
+  // Re-mount happens after every render (including the answer feedback render).
+  // Only stop the countdown and keyboard here; clearing the feedback timeout
+  // would freeze the game on the answered question.
+  stopMarathonCountdown();
   if (!session || session.screen !== 'playing') return;
 
   keyHandler = (event) => {
@@ -496,6 +511,67 @@ export function mountMarathon(session, callbacks) {
     rafId = requestAnimationFrame(tick);
   };
   rafId = requestAnimationFrame(tick);
+}
+
+
+function inTelegramApp() {
+  try {
+    const tg = window.Telegram?.WebApp;
+    if (!tg?.openTelegramLink) return false;
+    if (tg.initData) return true;
+    return Boolean(tg.platform && tg.platform !== 'unknown');
+  } catch {
+    return false;
+  }
+}
+
+async function shareMarathonResult(session, { text, url }) {
+  const payload = `${text} ${url}`;
+  const host = (() => { try { return detectShareHost(); } catch { return 'web'; } })();
+
+  if (inTelegramApp() || host === 'telegram') {
+    try {
+      const tg = window.Telegram?.WebApp;
+      if (tg?.openTelegramLink) {
+        tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`);
+        session.shareNotice = 'Открыл отправку в Telegram.';
+        return;
+      }
+    } catch {
+      /* fall through to sheet */
+    }
+  }
+
+  if (typeof navigator.share === 'function' && host !== 'max') {
+    try {
+      await navigator.share({ title: 'Марафон китайского воина — Лаоша', text, url });
+      session.shareNotice = 'Ссылка отправлена!';
+      return;
+    } catch (error) {
+      // Cancel, or a WebView that rejects without showing the sheet:
+      // still give a visible result by copying the link.
+      void error;
+    }
+  }
+
+  let copied = false;
+  try {
+    copied = await copyText(payload);
+  } catch {
+    copied = false;
+  }
+  if (copied) {
+    session.shareNotice = 'Ссылка скопирована — можно отправить другу!';
+    return;
+  }
+
+  const opened = openShareSheet({
+    title: 'Поделиться результатом',
+    text,
+    url,
+    selectUrl: true,
+  });
+  session.shareNotice = opened ? '' : `Ссылка: ${url}`;
 }
 
 export async function handleMarathonAction(session, target, callbacks) {
@@ -565,19 +641,7 @@ export async function handleMarathonAction(session, target, callbacks) {
       total: session.questions?.length || undefined,
     });
     const text = `Мой Лаоша дошёл до ${stage} уровня («${lvl.rank}») в Марафоне китайского воина! Сможешь выше?`;
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: 'Марафон китайского воина — Лаоша', text, url });
-        session.shareNotice = 'Ссылка отправлена!';
-      } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(`${text} ${url}`);
-        session.shareNotice = 'Ссылка скопирована — можно отправить другу!';
-      } else {
-        session.shareNotice = url;
-      }
-    } catch {
-      session.shareNotice = `Ссылка: ${url}`;
-    }
+    await shareMarathonResult(session, { stage, text, url });
     callbacks.onRender();
     return true;
   }

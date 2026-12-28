@@ -318,7 +318,7 @@ test('guest deck, review, notes, lesson import and email sync', async () => {
 
     const sw = await fetch(`http://127.0.0.1:${port}/sw.js`);
     const swBody = await sw.text();
-    assert.match(swBody, /laosha-shell-v26/);
+    assert.match(swBody, /laosha-shell-v27/);
     assert.match(swBody, /\/img\/laosha-tea\.png/);
     assert.match(swBody, /\/img\/game-tones\.svg/);
     assert.match(swBody, /\/js\/icons\.js/);

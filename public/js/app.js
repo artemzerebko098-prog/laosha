@@ -2560,20 +2560,24 @@ function promptModesFor(gameId) {
   return [{ id: 'ru', label: 'По переводу' }, { id: 'pinyin', label: 'По пиньиню' }];
 }
 
+function marathonCallbacks() {
+  return {
+    haptic,
+    onRender: () => render(),
+    onFinish: ({ cleared, level, correct }) => {
+      if (cleared) {
+        praise('game');
+        reportActivity('game', { game: 'marathon', level, score: correct });
+      }
+    },
+  };
+}
+
 function bindMarathon() {
   if (!state.marathon) return;
   window.requestAnimationFrame(() => {
     if (state.view !== 'marathon' || !state.marathon) return;
-    mountMarathon(state.marathon, {
-      haptic,
-      onRender: () => render(),
-      onFinish: ({ cleared, level, correct }) => {
-        if (cleared) {
-          praise('game');
-          reportActivity('game', { game: 'marathon', level, score: correct });
-        }
-      },
-    });
+    mountMarathon(state.marathon, marathonCallbacks());
   });
 }
 
@@ -4097,6 +4101,13 @@ view.addEventListener('click', async (event) => {
   }
   const target = event.target.closest('button');
   if (!target || !view.contains(target)) return;
+
+  // «Марафон китайского воина»: кнопки уровней, старт, ответы, повтор, шеринг.
+  if (state.view === 'marathon' && state.marathon
+      && (target.closest('[data-marathon-action]') || target.closest('[data-marathon-level]') || target.closest('[data-marathon-opt]'))) {
+    await handleMarathonAction(state.marathon, target, marathonCallbacks());
+    return;
+  }
 
   if (target.dataset.hskLevel) {
     applyHskLevel(Number(target.dataset.hskLevel));

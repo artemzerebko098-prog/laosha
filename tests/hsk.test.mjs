@@ -213,7 +213,7 @@ test('HSK switcher is present in the shell and service worker caches the new hel
   assert.match(js, /С нуля/);
   assert.match(js, /Базовый/);
   assert.match(css, /\.hsk-switch/);
-  assert.match(sw, /laosha-shell-v26/);
+  assert.match(sw, /laosha-shell-v27/);
   assert.match(sw, /\/shared\/hsk\.js/);
   assert.match(html, /id="view"/);
 });

@@ -54,3 +54,36 @@ test('arcade.js includes 4th game Марафон воина with Продвин�
   assert.match(arcade, /Марафон воина/);
   assert.match(arcade, /Продвинутая/);
 });
+
+test('app.js routes marathon button taps (start level, answers, levels, share) to handleMarathonAction', () => {
+  const app = fs.readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+  const handlerStart = app.indexOf("view.addEventListener('click'");
+  assert.ok(handlerStart > 0, 'view click handler missing');
+  const handler = app.slice(handlerStart, handlerStart + 3000);
+  assert.match(handler, /state\.view === 'marathon'/);
+  assert.match(handler, /await handleMarathonAction\(state\.marathon, target, marathonCallbacks\(\)\)/);
+  assert.match(handler, /data-marathon-action/);
+  assert.match(handler, /data-marathon-opt/);
+  assert.match(handler, /data-marathon-level/);
+  const marathon = fs.readFileSync(new URL('../public/js/marathon.js', import.meta.url), 'utf8');
+  assert.match(marathon, /data-marathon-action="start-level"/);
+  assert.match(marathon, /export async function handleMarathonAction/);
+});
+
+test('marathon re-mount after answer keeps the feedback timeout so the next question appears', () => {
+  const src = fs.readFileSync(new URL('../public/js/marathon.js', import.meta.url), 'utf8');
+  const mount = src.slice(src.indexOf('export function mountMarathon'));
+  const body = mount.slice(0, mount.indexOf('\n}'));
+  assert.doesNotMatch(body, /unmountMarathon\(\)/);
+  assert.match(body, /stopMarathonCountdown\(\)/);
+  const stop = src.slice(src.indexOf('function stopMarathonCountdown'));
+  assert.doesNotMatch(stop.slice(0, stop.indexOf('\n}')), /feedbackTimer/);
+});
+
+test('marathon share falls back to clipboard or the share sheet in Telegram, MAX and blocked WebViews', () => {
+  const src = fs.readFileSync(new URL('../public/js/marathon.js', import.meta.url), 'utf8');
+  assert.match(src, /shareMarathonResult\(session/);
+  assert.match(src, /openTelegramLink/);
+  assert.match(src, /copyText\(payload\)/);
+  assert.match(src, /openShareSheet\(/);
+});

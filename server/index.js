@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createMaxWebhook, maxWebhookSecret } from './max-webhook.js';
 import { fileURLToPath } from 'node:url';
 import { dictionary, dictionaryById, STARTER_IDS } from '../data/dictionary.js';
 import { MARATHON_ART } from './marathon-art.js';
@@ -247,6 +248,7 @@ export async function createApp({
   dataPath,
   botToken = process.env.TELEGRAM_BOT_TOKEN || '',
   maxBotToken = process.env.MAX_BOT_TOKEN || '',
+  maxWebhook = {},
   databaseUrl,
 } = {}) {
   const resolvedPath = dataPath || DATA_PATH;
@@ -254,6 +256,14 @@ export async function createApp({
     ? databaseUrl
     : (dataPath ? '' : (process.env.DATABASE_URL || ''));
   const db = await openStorage({ dataPath: resolvedPath, databaseUrl: resolvedUrl, botToken });
+  const maxWebhookHandler = createMaxWebhook({
+    token: maxBotToken,
+    secret: maxWebhook.secret || maxWebhookSecret(maxBotToken),
+    ...maxWebhook.transport ? { transport: maxWebhook.transport } : {},
+    ...maxWebhook.now ? { now: maxWebhook.now } : {},
+    ...maxWebhook.paceMs !== undefined ? { paceMs: maxWebhook.paceMs } : {},
+    ...maxWebhook.logger ? { logger: maxWebhook.logger } : {},
+  });
 
   async function createSession(userId) {
     const value = token();
@@ -2321,6 +2331,7 @@ export async function createApp({
   async function handle(req, res) {
     try {
       const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname === '/max/webhook') return await maxWebhookHandler.handle(req, res);
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
 
       function serveStatic(file, cacheControl) {
@@ -2388,6 +2399,7 @@ export async function createApp({
     db,
     storage: db.kind,
     handle,
+    maxWebhookIdle: () => maxWebhookHandler.idle(),
     async close() { await db.close(); },
   };
 }

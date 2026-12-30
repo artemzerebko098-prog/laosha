@@ -3,6 +3,7 @@ data/*.sqlite
 data/*.sqlite-*
 data/*.db
 data/*.db-*
+data/autopost/
 *.db
 *.db-shm
 *.db-wal

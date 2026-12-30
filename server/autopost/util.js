@@ -30,6 +30,69 @@ export function redactSecrets(text, secrets = []) {
   return out.replace(/\d{6,}:[A-Za-z0-9_-]{20,}/g, '[redacted]');
 }
 
+const PRECONNECT_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EADDRNOTAVAIL',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+]);
+
+const AMBIGUOUS_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ECONNABORTED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_ABORTED',
+]);
+
+export function errorCode(error) {
+  const code = error?.code || error?.cause?.code || error?.cause?.cause?.code;
+  return typeof code === 'string' ? code : '';
+}
+
+export function isAmbiguousSendError(error) {
+  if (!error) return true;
+  if (error.ambiguous) return true;
+  if (error.certainNotSent) return false;
+  if (error.name === 'AbortError') return true;
+  const code = errorCode(error);
+  if (AMBIGUOUS_CODES.has(code)) return true;
+  const status = Number(error.status);
+  if (status === 408 || status >= 500) return true;
+  return false;
+}
+
+export function isRetryableSendError(error) {
+  if (!error || isAmbiguousSendError(error)) return false;
+  if (error.certainNotSent) return true;
+  const status = Number(error.status);
+  if (status === 429 || (status >= 400 && status < 500)) return true;
+  return PRECONNECT_CODES.has(errorCode(error));
+}
+
+export function markSendError(error, { phase = 'send' } = {}) {
+  const err = error instanceof Error ? error : new Error(String(error || 'send failed'));
+  err.phase = phase;
+  if (phase !== 'send') {
+    err.certainNotSent = true;
+    err.ambiguous = false;
+    return err;
+  }
+  if (isAmbiguousSendError(err) || !isRetryableSendError(err)) {
+    err.ambiguous = true;
+  }
+  return err;
+}
+
 export function safeErrorMessage(error, secrets = []) {
   const parts = [
     error?.status ? 'HTTP ' + error.status : '',

@@ -9,6 +9,7 @@ import {
   MAX_APP_LINK,
   MAX_BOT_USERNAME,
   fingerprintText,
+  markSendError,
   safeErrorMessage,
   sleep,
 } from './util.js';
@@ -56,11 +57,11 @@ function requestRaw(urlString, { method = 'GET', headers = {}, body, timeoutMs =
   });
 }
 
-function fail(res, fallback) {
+function fail(res, fallback, phase = 'send') {
   const error = new Error(res.json?.message || res.raw || fallback);
   error.status = res.status;
   if (typeof res.json?.code === 'string') error.code = res.json.code;
-  throw error;
+  throw markSendError(error, { phase });
 }
 
 export function maxButtons(post) {
@@ -112,21 +113,25 @@ export function createMaxClient({
       for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
     }
     const payload = body ? Buffer.from(JSON.stringify(body)) : null;
-    const res = await requestRaw(url.toString(), {
-      method,
-      timeoutMs: timeout,
-      headers: {
-        ...authHeaders,
-        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
-      },
-      body: payload,
-    });
-    return res;
+    try {
+      return await requestRaw(url.toString(), {
+        method,
+        timeoutMs: timeout,
+        headers: {
+          ...authHeaders,
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
+        },
+        body: payload,
+      });
+    } catch (error) {
+      const phase = method === 'POST' && String(pathname).includes('messages') ? 'send' : 'read';
+      throw markSendError(error, { phase });
+    }
   }
 
   async function upload(type, filePath) {
     const start = await jsonRequest('POST', 'uploads', { query: { type } });
-    if (start.status < 200 || start.status >= 300) fail(start, 'POST /uploads failed');
+    if (start.status < 200 || start.status >= 300) fail(start, 'POST /uploads failed', 'upload');
     const uploadUrl = start.json?.url;
     if (!uploadUrl) throw new Error('POST /uploads missing url');
 
@@ -138,7 +143,9 @@ export function createMaxClient({
     );
     const footer = Buffer.from(`\r\n--${boundary}--\r\n`);
     const fileSize = fs.statSync(filePath).size;
-    const uploaded = await requestRaw(uploadUrl, {
+    let uploaded;
+    try {
+      uploaded = await requestRaw(uploadUrl, {
       method: 'POST',
       timeoutMs: uploadTimeoutMs,
       headers: {
@@ -156,8 +163,11 @@ export function createMaxClient({
         });
         stream.pipe(req, { end: false });
       }),
-    });
-    if (uploaded.status < 200 || uploaded.status >= 300) fail(uploaded, 'MAX upload failed');
+      });
+    } catch (error) {
+      throw markSendError(error, { phase: 'upload' });
+    }
+    if (uploaded.status < 200 || uploaded.status >= 300) fail(uploaded, 'MAX upload failed', 'upload');
     const data = uploaded.json || {};
     if (typeof data.token === 'string' && data.token) return data.token;
     if (data.photos && typeof data.photos === 'object') {
@@ -184,15 +194,15 @@ export function createMaxClient({
       lastError = res;
       break;
     }
-    fail(lastError || { status: 500, raw: 'Unknown MAX send error' }, 'POST /messages failed');
+    fail(lastError || { status: 500, raw: 'Unknown MAX send error' }, 'POST /messages failed', 'send');
   }
 
   return {
     async preflight() {
       const me = await jsonRequest('GET', 'me');
-      if (me.status < 200 || me.status >= 300) fail(me, 'GET /me failed');
+      if (me.status < 200 || me.status >= 300) fail(me, 'GET /me failed', 'preflight');
       const chat = await jsonRequest('GET', 'chats/' + encodeURIComponent(chatId));
-      if (chat.status < 200 || chat.status >= 300) fail(chat, 'GET /chats failed');
+      if (chat.status < 200 || chat.status >= 300) fail(chat, 'GET /chats failed', 'preflight');
       return {
         ok: true,
         bot: me.json?.username || me.json?.name || me.json?.user_id || null,
@@ -202,7 +212,7 @@ export function createMaxClient({
     },
     async listRecent(count = 50) {
       const res = await jsonRequest('GET', 'messages', { query: { chat_id: chatId, count } });
-      if (res.status < 200 || res.status >= 300) fail(res, 'GET /messages failed');
+      if (res.status < 200 || res.status >= 300) fail(res, 'GET /messages failed', 'preflight');
       return Array.isArray(res.json?.messages) ? res.json.messages : [];
     },
     async reconcile(post, sinceMs) {

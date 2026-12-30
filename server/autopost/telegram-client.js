@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { APP_BUTTON_TEXT, TG_APP_URL, safeErrorMessage } from './util.js';
+import { APP_BUTTON_TEXT, TG_APP_URL, markSendError, safeErrorMessage } from './util.js';
 
 function apiUrl(base, token, method) {
   return String(base).replace(/\/$/, '') + '/bot' + token + '/' + method;
@@ -34,7 +34,7 @@ export function createTelegramClient({
   timeoutMs = 30_000,
   uploadTimeoutMs = 180_000,
 } = {}) {
-  async function call(method, { body, form, timeout = timeoutMs } = {}) {
+  async function call(method, { body, form, timeout = timeoutMs, phase = 'send' } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
@@ -47,9 +47,9 @@ export function createTelegramClient({
       return await parseTelegram(res);
     } catch (error) {
       if (error?.name === 'AbortError') {
-        throw Object.assign(new Error('Telegram timeout'), { code: 'ETIMEDOUT', ambiguous: true });
+        throw markSendError(Object.assign(new Error('Telegram timeout'), { code: 'ETIMEDOUT', ambiguous: true }), { phase });
       }
-      throw error;
+      throw markSendError(error, { phase });
     } finally {
       clearTimeout(timer);
     }
@@ -68,13 +68,28 @@ export function createTelegramClient({
 
   return {
     async preflight() {
-      const me = await call('getMe', { body: {} });
-      const chat = await call('getChat', { body: { chat_id: chatId } });
+      const me = await call('getMe', { body: {}, phase: 'preflight' });
+      const chat = await call('getChat', { body: { chat_id: chatId }, phase: 'preflight' });
+      const member = await call('getChatMember', {
+        body: { chat_id: chatId, user_id: me?.id },
+        phase: 'preflight',
+      });
+      const status = member?.status || '';
+      const canPost = status === 'creator'
+        || (status === 'administrator' && member?.can_post_messages !== false);
+      if (!canPost) {
+        throw Object.assign(new Error('Telegram bot cannot post in the channel'), {
+          certainNotSent: true,
+          status: 403,
+        });
+      }
       return {
         ok: true,
         bot: me?.username || me?.id || null,
         chat: chat?.username || chat?.title || chat?.id || null,
         chatType: chat?.type || null,
+        memberStatus: status,
+        canPost: true,
       };
     },
     async publish(post, mediaPath) {

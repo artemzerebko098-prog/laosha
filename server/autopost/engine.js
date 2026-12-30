@@ -3,6 +3,7 @@ import {
   CHANNELS,
   envFlag,
   fingerprintText,
+  isRetryableSendError,
   mskParts,
   resolveAutopostDir,
   slotInstantMs,
@@ -161,7 +162,9 @@ export function createAutopostEngine(options = {}) {
 
     try {
       if (channelName === 'telegram') {
-        if (!config.telegramToken && !config.telegramClient) throw new Error('TELEGRAM_BOT_TOKEN is not set');
+        if (!config.telegramToken && !config.telegramClient) {
+          throw Object.assign(new Error('TELEGRAM_BOT_TOKEN is not set'), { certainNotSent: true });
+        }
         const result = await telegram.publish(record, mediaPathFor(record));
         channel.status = 'sent';
         channel.messageId = result.messageId ?? null;
@@ -176,7 +179,9 @@ export function createAutopostEngine(options = {}) {
           url: channel.url,
         });
       } else {
-        if (!config.maxToken && !config.maxClient) throw new Error('MAX_BOT_TOKEN is not set');
+        if (!config.maxToken && !config.maxClient) {
+          throw Object.assign(new Error('MAX_BOT_TOKEN is not set'), { certainNotSent: true });
+        }
         const result = await max.publish(record, mediaPathFor(record));
         channel.status = 'sent';
         channel.mid = result.mid ?? null;
@@ -193,7 +198,7 @@ export function createAutopostEngine(options = {}) {
     } catch (error) {
       const describe = channelName === 'telegram' ? telegram.describeError : max.describeError;
       const message = describe ? describe(error) : String(error?.message || error);
-      if (error?.ambiguous || error?.code === 'ETIMEDOUT') {
+      if (!isRetryableSendError(error)) {
         if (channelName === 'max') {
           try {
             const found = await max.reconcile(record, channel.sendingAt);
@@ -281,6 +286,36 @@ export function createAutopostEngine(options = {}) {
       if (used.has(name)) continue;
       try { fs.unlinkSync(store.mediaPath(name)); } catch { /* ignore */ }
     }
+  }
+
+  function slotOccupant(date, slot, ignoreId) {
+    return store.listPosts().find((record) => (
+      record.id !== ignoreId
+      && record.date === date
+      && record.slot === slot
+      && record.status !== 'cancelled'
+    )) || null;
+  }
+
+  function slotConflicts(posts) {
+    const errors = [];
+    const seen = new Map();
+    for (const post of posts) {
+      const key = post.date + ' ' + post.slot;
+      if (seen.has(key) && seen.get(key) !== post.id) {
+        errors.push({ id: post.id, error: 'duplicate active slot ' + key + ' in batch (already used by ' + seen.get(key) + ')' });
+      } else {
+        seen.set(key, post.id);
+      }
+      const occupant = slotOccupant(post.date, post.slot, post.id);
+      if (occupant) {
+        errors.push({
+          id: post.id,
+          error: 'slot ' + key + ' already has active post ' + occupant.id,
+        });
+      }
+    }
+    return errors;
   }
 
   function upsertPosts(posts) {
@@ -392,11 +427,15 @@ export function createAutopostEngine(options = {}) {
     upsertBatch(body) {
       const checked = validateBatch(body, { mediaDir: store.mediaDir, requireMedia: true });
       if (!checked.ok) return { ok: false, errors: checked.errors };
+      const conflicts = slotConflicts(checked.posts);
+      if (conflicts.length) return { ok: false, errors: conflicts };
       return { ok: true, ...upsertPosts(checked.posts) };
     },
     upsertOne(raw) {
       const checked = validatePost(raw, { mediaDir: store.mediaDir, requireMedia: true });
       if (!checked.ok) return { ok: false, errors: checked.errors };
+      const conflicts = slotConflicts([checked.post]);
+      if (conflicts.length) return { ok: false, errors: conflicts };
       return { ok: true, ...upsertPosts([checked.post]) };
     },
     cancelPost(id) {

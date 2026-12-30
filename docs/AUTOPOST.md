@@ -71,7 +71,7 @@ curl -sS -X POST -H "Authorization: Bearer $AUTOPOST_ADMIN_TOKEN" \
 curl -sS -X POST -H "Authorization: Bearer $AUTOPOST_ADMIN_TOKEN" \
   https://app.laosha-cn.ru/api/autopost/disable
 
-# Dry-run: checks both tokens and channel access, posts nothing
+# Dry-run: checks both tokens, channel access, and Telegram post permission; posts nothing
 curl -sS -X POST -H "Authorization: Bearer $AUTOPOST_ADMIN_TOKEN" \
   https://app.laosha-cn.ru/api/autopost/preflight
 ```

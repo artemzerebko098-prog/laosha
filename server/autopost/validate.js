@@ -226,13 +226,20 @@ export function validateBatch(body, options) {
   const errors = [];
   const posts = [];
   const seen = new Set();
+  const slots = new Map();
   for (const raw of body.posts) {
     const result = validatePost(raw, options);
     if (!result.ok) errors.push(...result.errors);
     else if (seen.has(result.post.id)) errors.push(err(result.post.id, 'duplicate id in batch'));
     else {
-      seen.add(result.post.id);
-      posts.push(result.post);
+      const slotKey = result.post.date + ' ' + result.post.slot;
+      if (slots.has(slotKey)) {
+        errors.push(err(result.post.id, 'duplicate active slot ' + slotKey + ' in batch (already used by ' + slots.get(slotKey) + ')'));
+      } else {
+        seen.add(result.post.id);
+        slots.set(slotKey, result.post.id);
+        posts.push(result.post);
+      }
     }
   }
   return { ok: errors.length === 0, errors, posts };

@@ -30,12 +30,26 @@ async function startTelegramMock(state) {
     for await (const chunk of req) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
     state.calls.push({ method: req.method, path: url.pathname, raw: raw.toString('utf8').slice(0, 200) });
+    if (state.resetOnSend && /\/send(Message|Photo|Video|Poll)$/.test(url.pathname)) {
+      req.socket.destroy();
+      return;
+    }
+    if (state.failStatus && /\/send(Message|Photo|Video|Poll)$/.test(url.pathname)) {
+      json(res, state.failStatus, { ok: false, error_code: state.failStatus, description: 'telegram fail ' + state.failStatus });
+      return;
+    }
     if (state.fail) {
       json(res, 500, { ok: false, description: 'telegram down' });
       return;
     }
     if (url.pathname.endsWith('/getMe')) return json(res, 200, { ok: true, result: { id: 1, username: 'laosha_bot' } });
     if (url.pathname.endsWith('/getChat')) return json(res, 200, { ok: true, result: { id: -1005802599331, username: 'laosha_cn', type: 'channel' } });
+    if (url.pathname.endsWith('/getChatMember')) {
+      if (state.cannotPost) {
+        return json(res, 200, { ok: true, result: { status: 'member', user: { id: 1, is_bot: true } } });
+      }
+      return json(res, 200, { ok: true, result: { status: 'administrator', can_post_messages: true, user: { id: 1, is_bot: true } } });
+    }
     state.sent += 1;
     const messageId = 100 + state.sent;
     json(res, 200, {
@@ -58,6 +72,14 @@ async function startMaxMock(state) {
     for await (const chunk of req) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
     state.calls.push({ method: req.method, path: url.pathname + url.search });
+    if (state.resetOnSend && req.method === 'POST' && url.pathname === '/messages') {
+      req.socket.destroy();
+      return;
+    }
+    if (state.failStatus) {
+      json(res, state.failStatus, { code: 'fail', message: 'max fail ' + state.failStatus });
+      return;
+    }
     if (state.fail) {
       json(res, 500, { code: 'unavailable', message: 'max down' });
       return;
@@ -93,8 +115,8 @@ async function startMaxMock(state) {
 
 async function setup(t, extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laosha-autopost-'));
-  const tgState = { calls: [], sent: 0, fail: false };
-  const maxState = { calls: [], sent: 0, fail: false, messages: [], lastBody: null, notReadyOnce: false };
+  const tgState = { calls: [], sent: 0, fail: false, failStatus: 0, resetOnSend: false, cannotPost: false };
+  const maxState = { calls: [], sent: 0, fail: false, failStatus: 0, resetOnSend: false, messages: [], lastBody: null, notReadyOnce: false };
   const tg = extra.telegramMock === false ? null : await startTelegramMock(tgState);
   const mx = extra.maxMock === false ? null : await startMaxMock(maxState);
   const clock = { now: extra.now ?? slotInstantMs('2026-12-31', '09:00') };
@@ -105,8 +127,8 @@ async function setup(t, extra = {}) {
     autopost: {
       dataDir: path.join(dir, 'autopost'),
       adminToken: extra.adminToken === undefined ? ADMIN : extra.adminToken,
-      telegramApiBase: tg?.base,
-      maxApiBase: mx?.base,
+      telegramApiBase: extra.telegramApiBase || tg?.base,
+      maxApiBase: extra.maxApiBase || mx?.base,
       envEnabled: extra.envEnabled ?? false,
       now: () => clock.now,
       lateWindowMs: extra.lateWindowMs ?? 2 * 60 * 60 * 1000,
@@ -288,11 +310,11 @@ test('partial channel failure retries only the failed channel', async (t) => {
   const x = await setup(t);
   await x.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost()] } });
   await x.api('/api/autopost/enable', { method: 'POST', body: {} });
-  x.maxState.fail = true;
+  x.maxState.failStatus = 429;
   await x.app.autopost.tick();
   assert.equal(x.tgState.sent, 1);
   assert.equal(x.maxState.sent, 0);
-  x.maxState.fail = false;
+  x.maxState.failStatus = 0;
   x.clock.now += 31_000;
   await x.app.autopost.tick();
   assert.equal(x.tgState.sent, 1);
@@ -406,4 +428,130 @@ test('pause stops sending and stock reports remaining days', async (t) => {
 test('validatePost accepts extra metadata fields from FORMAT.md', () => {
   const result = validatePost(textPost({ extra_note: 'ok', hanzi: '家' }), { requireMedia: false });
   assert.equal(result.ok, true);
+});
+
+test('connection reset during Telegram send is ambiguous and is not retried', async (t) => {
+  const x = await setup(t);
+  await x.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost()] } });
+  await x.api('/api/autopost/enable', { method: 'POST', body: {} });
+  x.tgState.resetOnSend = true;
+  await x.app.autopost.tick();
+  const post = x.app.autopost.engine.store.getPost('2026-12-31-0900');
+  assert.equal(post.channels.telegram.status, 'review');
+  x.tgState.resetOnSend = false;
+  x.clock.now += 31_000;
+  await x.app.autopost.tick();
+  assert.equal(x.tgState.sent, 0);
+  assert.equal(x.app.autopost.engine.store.getPost('2026-12-31-0900').channels.telegram.status, 'review');
+});
+
+test('Telegram gateway 502 is treated as ambiguous, 429 is retried', async (t) => {
+  const x = await setup(t);
+  await x.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost()] } });
+  await x.api('/api/autopost/enable', { method: 'POST', body: {} });
+  x.tgState.failStatus = 502;
+  await x.app.autopost.tick();
+  assert.equal(x.app.autopost.engine.store.getPost('2026-12-31-0900').channels.telegram.status, 'review');
+  assert.equal(x.tgState.sent, 0);
+
+  const y = await setup(t);
+  await y.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost({ id: 'retry-429' })] } });
+  await y.api('/api/autopost/enable', { method: 'POST', body: {} });
+  y.tgState.failStatus = 429;
+  await y.app.autopost.tick();
+  assert.equal(y.app.autopost.engine.store.getPost('retry-429').channels.telegram.status, 'failed');
+  y.tgState.failStatus = 0;
+  y.clock.now += 31_000;
+  await y.app.autopost.tick();
+  assert.equal(y.tgState.sent, 1);
+});
+
+test('connection refused before Telegram send is retried', async (t) => {
+  const x = await setup(t, { telegramApiBase: 'http://127.0.0.1:59999' });
+  await x.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost()] } });
+  await x.api('/api/autopost/enable', { method: 'POST', body: {} });
+  await x.app.autopost.tick();
+  const post = x.app.autopost.engine.store.getPost('2026-12-31-0900');
+  assert.equal(post.channels.telegram.status, 'failed');
+});
+
+test('MAX gateway 502 reconciles or goes to review instead of retrying blindly', async (t) => {
+  const x = await setup(t);
+  await x.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost()] } });
+  await x.api('/api/autopost/enable', { method: 'POST', body: {} });
+  x.maxState.failStatus = 502;
+  await x.app.autopost.tick();
+  const post = x.app.autopost.engine.store.getPost('2026-12-31-0900');
+  assert.equal(post.channels.telegram.status, 'sent');
+  assert.equal(post.channels.max.status, 'review');
+  x.maxState.failStatus = 0;
+  x.clock.now += 31_000;
+  await x.app.autopost.tick();
+  assert.equal(x.maxState.sent, 0);
+});
+
+test('Telegram preflight fails when the bot cannot post in the channel', async (t) => {
+  const x = await setup(t);
+  x.tgState.cannotPost = true;
+  const pre = await x.api('/api/autopost/preflight', { method: 'POST', body: {} });
+  assert.equal(pre.status, 502);
+  assert.equal(pre.data.ok, false);
+  assert.match(pre.data.telegram.error, /cannot post/);
+  assert.equal(x.tgState.sent, 0);
+});
+
+test('a second active post for the same date and slot is rejected', async (t) => {
+  const x = await setup(t);
+  const first = await x.api('/api/autopost/batch', { method: 'POST', body: { posts: [textPost()] } });
+  assert.equal(first.status, 200);
+  const second = await x.api('/api/autopost/batch', {
+    method: 'POST',
+    body: { posts: [textPost({ id: 'other-id-same-slot' })] },
+  });
+  assert.equal(second.status, 400);
+  assert.match(JSON.stringify(second.data), /already has active post/);
+
+  const batchDup = await x.api('/api/autopost/batch', {
+    method: 'POST',
+    body: {
+      posts: [
+        textPost({ id: 'slot-a', date: '2027-01-01', slot: '13:00' }),
+        textPost({ id: 'slot-b', date: '2027-01-01', slot: '13:00' }),
+      ],
+    },
+  });
+  assert.equal(batchDup.status, 400);
+
+  await x.api('/api/autopost/posts/2026-12-31-0900', { method: 'DELETE' });
+  const reused = await x.api('/api/autopost/batch', {
+    method: 'POST',
+    body: { posts: [textPost({ id: 'other-id-same-slot' })] },
+  });
+  assert.equal(reused.status, 200);
+});
+
+test('existing stored queue without slot uniqueness still loads', async (t) => {
+  const x = await setup(t);
+  const queueFile = x.app.autopost.engine.store.queueFile;
+  const post = {
+    ...textPost(),
+    contentHash: 'abc',
+    status: 'queued',
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+    channels: {
+      telegram: { status: 'pending', attempts: 0, nextRetryAt: 0, sendingAt: 0, messageId: null, pollId: null, mid: null, url: null, error: null, fingerprint: null },
+      max: { status: 'pending', attempts: 0, nextRetryAt: 0, sendingAt: 0, messageId: null, pollId: null, mid: null, url: null, error: null, fingerprint: null },
+    },
+  };
+  fs.writeFileSync(queueFile, JSON.stringify({
+    posts: {
+      'legacy-a': { ...post, id: 'legacy-a' },
+      'legacy-b': { ...post, id: 'legacy-b' },
+    },
+  }));
+  x.app.autopost.engine.store.reload();
+  const queue = await x.api('/api/autopost/queue');
+  assert.equal(queue.status, 200);
+  assert.equal(queue.data.posts.length, 2);
 });

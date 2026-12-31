@@ -1,14 +1,11 @@
 import { TOUR_KEY } from './config.js';
 import {
   FIRST_WORD,
-  LEVEL_CHOICES,
   ONBOARDING_STEPS,
   STUDY_GOALS,
   isFirstWordCorrect,
   shuffledFirstWordOptions,
 } from '/shared/onboarding.js';
-import { PLACEMENT_QUESTIONS, recommendPlacement, scoreAssessment } from '/shared/assessments.js';
-import { DAILY_GOALS } from '/shared/today.js';
 import { mascotImg } from './mascot.js';
 import { icon } from './icons.js';
 
@@ -41,7 +38,7 @@ export function startTour({ force = false, speak, onComplete } = {}) {
   if (!root) return;
 
   const session = {
-    step: 'hello',
+    step: 'goal',
     studyGoal: null,
     chineseLevel: 'zero',
     dailyGoal: 5,
@@ -49,10 +46,6 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     picked: null,
     wordReady: false,
     celebrated: false,
-    placementIndex: 0,
-    placementAnswers: [],
-    placementPicked: null,
-    placementDone: false,
   };
 
   const finish = async (skipped = false) => {
@@ -67,14 +60,14 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     });
   };
 
-  const steps = () => (session.studyGoal === 'custom'
-    ? ONBOARDING_STEPS.filter((entry) => entry.id === 'hello' || entry.id === 'goal')
-    : ONBOARDING_STEPS);
+  const steps = () => (session.studyGoal === 'zero'
+    ? ONBOARDING_STEPS
+    : ONBOARDING_STEPS.filter((entry) => entry.id === 'goal'));
 
   const paint = () => {
     const list = steps();
     const stepIndex = Math.max(0, list.findIndex((entry) => entry.id === session.step));
-    const item = list[stepIndex];
+    const item = list[stepIndex] || list[0];
     const emotion = session.celebrated ? 'happy' : (session.picked && !session.celebrated ? 'support' : 'tea');
     root.hidden = false;
     root.innerHTML = `
@@ -99,71 +92,18 @@ export function startTour({ force = false, speak, onComplete } = {}) {
     root.querySelector('[data-tour="skip"]').onclick = () => finish(true);
     root.querySelector('[data-tour="next"]')?.addEventListener('click', () => {
       if (session.step === 'word' && !session.celebrated) return;
-      if (session.step === 'hello') session.step = 'goal';
-      else if (session.step === 'goal') {
-        if (session.studyGoal === 'custom') {
-          finish(false);
-          return;
-        }
-        session.studyGoal = 'course';
-        session.step = 'level';
-      } else if (session.step === 'level') session.step = 'rhythm';
-      else if (session.step === 'rhythm') session.step = 'word';
-      else {
-        finish(false);
-        return;
-      }
-      paint();
+      finish(false);
     });
     root.querySelectorAll('[data-study-goal]').forEach((button) => {
       button.onclick = () => {
-        session.studyGoal = button.getAttribute('data-study-goal') === 'custom' ? 'custom' : 'course';
-        if (session.studyGoal === 'custom') {
-          finish(false);
+        session.studyGoal = button.getAttribute('data-study-goal');
+        if (session.studyGoal === 'zero') {
+          session.step = 'word';
+          session.options = shuffledFirstWordOptions();
+          paint();
           return;
         }
-        session.step = 'level';
-        paint();
-      };
-    });
-    root.querySelectorAll('[data-level]').forEach((button) => {
-      button.onclick = () => {
-        session.chineseLevel = button.getAttribute('data-level');
-        if (session.chineseLevel === 'placement') {
-          session.step = 'level';
-          session.placementIndex = 0;
-          session.placementAnswers = [];
-          session.placementPicked = null;
-          session.placementDone = false;
-        } else {
-          session.step = 'rhythm';
-        }
-        paint();
-      };
-    });
-    root.querySelectorAll('[data-place-option]').forEach((button) => {
-      button.onclick = () => {
-        if (session.placementPicked) return;
-        session.placementPicked = button.getAttribute('data-place-option');
-        session.placementAnswers[session.placementIndex] = session.placementPicked;
-        paint();
-        window.setTimeout(() => {
-          if (session.placementIndex + 1 >= PLACEMENT_QUESTIONS.length) {
-            session.placementDone = true;
-          } else {
-            session.placementIndex += 1;
-            session.placementPicked = null;
-          }
-          paint();
-        }, 450);
-      };
-    });
-    root.querySelectorAll('[data-goal]').forEach((button) => {
-      button.onclick = () => {
-        session.dailyGoal = Number(button.getAttribute('data-goal')) || 5;
-        session.step = 'word';
-        session.options = shuffledFirstWordOptions();
-        paint();
+        finish(false);
       };
     });
     root.querySelector('[data-speak-first]')?.addEventListener('click', () => {
@@ -192,60 +132,20 @@ export function startTour({ force = false, speak, onComplete } = {}) {
 }
 
 function primaryButton(session) {
-  if (session.step === 'hello') return '<button class="primary" type="button" data-tour="next">Давай начнём</button>';
   if (session.step === 'word' && session.celebrated) return '<button class="primary" type="button" data-tour="next">Войти в Лаошу</button>';
-  if (session.step === 'level' && session.placementDone) return '<button class="primary" type="button" data-tour="next">Дальше</button>';
   return '';
 }
 
 function stepBody(session) {
-  if (session.step === 'hello') {
-    return `<p class="lede">Привет, я Лаоша. Помогу тебе разобраться в китайском языке шаг за шагом. Начнём с простого и будем двигаться в твоём темпе.</p>`;
-  }
   if (session.step === 'goal') {
     return `
-      <p class="lede">Выбери, с чего удобнее начать. Поменять можно потом в профиле.</p>
+      <p class="lede">Выбери, с чего начать. Поменять можно потом в профиле.</p>
       <div class="stack goal-choices">
         ${STUDY_GOALS.map((goal) => `
           <button class="option goal-choice" type="button" data-study-goal="${goal.id}">
             <strong>${goal.label}</strong>
             <span>${goal.hint}</span>
           </button>`).join('')}
-      </div>`;
-  }
-  if (session.step === 'level' && session.chineseLevel === 'placement' && !session.placementDone) {
-    const question = PLACEMENT_QUESTIONS[session.placementIndex];
-    return `
-      <p class="lede">Короткий тест: ${session.placementIndex + 1} из ${PLACEMENT_QUESTIONS.length}</p>
-      <p><strong>${question.q}</strong></p>
-      <div class="stack">
-        ${question.options.map((option) => {
-          let cls = 'option';
-          if (session.placementPicked) {
-            if (option === question.correct) cls += ' correct';
-            else if (option === session.placementPicked) cls += ' wrong';
-          }
-          return `<button class="${cls}" type="button" data-place-option="${option}" ${session.placementPicked ? 'disabled' : ''}>${option}</button>`;
-        }).join('')}
-      </div>`;
-  }
-  if (session.step === 'level' && session.placementDone) {
-    const result = scoreAssessment(PLACEMENT_QUESTIONS, session.placementAnswers);
-    const rec = recommendPlacement(result);
-    return `<div class="callout"><strong>${rec.title}</strong><p>${rec.text}</p></div>`;
-  }
-  if (session.step === 'level') {
-    return `
-      <p class="lede">Какой у тебя уровень?</p>
-      <div class="stack">
-        ${LEVEL_CHOICES.map((item) => `<button class="option" type="button" data-level="${item.id}">${item.label}</button>`).join('')}
-      </div>`;
-  }
-  if (session.step === 'rhythm') {
-    return `
-      <p class="lede">Сколько времени готов уделять занятиям?</p>
-      <div class="stack">
-        ${[5, 10, 15].map((goal) => `<button class="option" type="button" data-goal="${goal}">${DAILY_GOALS[goal].label}</button>`).join('')}
       </div>`;
   }
   if (!session.wordReady) {

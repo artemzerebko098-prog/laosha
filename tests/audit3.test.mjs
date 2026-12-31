@@ -155,7 +155,8 @@ test('after HSK 1 lesson 1 the personal dictionary keeps all 9 words including �
     const listed = await call(port, '/api/lessons', { token });
     const tones = listed.data.lessons.find((item) => item.id === 'tones');
     assert.equal(tones.minutes, 9);
-    assert.equal(tones.shortTitle, 'Пять тонов');
+    assert.equal(tones.shortTitle, tones.title);
+    assert.equal(tones.title, 'Тоны и пиньинь');
 
     const placement = await call(port, '/api/placement', {
       method: 'POST',

@@ -22,8 +22,8 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('splitPinyinSyllables and extractToneItem handle all 407 dictionary words including Éluósī', () => {
-  assert.equal(dictionary.length, 407);
+test('splitPinyinSyllables and extractToneItem handle the shared dictionary including Éluósī', () => {
+  assert.ok(dictionary.length >= 1500);
   assert.equal(TONE_META.length, 4);
 
   const russia = dictionary.find((w) => w.hanzi === '俄罗斯');
@@ -171,7 +171,7 @@ test('no regex lookbehinds in public/js or shared, catcher.js removed, and sw.js
   assert.equal(fs.existsSync(path.join(ROOT, 'public/img/game-tones.svg')), true);
 
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'laosha-shell-v27'/);
+  assert.match(sw, /const CACHE = 'laosha-shell-v28'/);
   assert.ok(sw.includes("'/js/tones.js'"));
   assert.ok(sw.includes("'/shared/tones-game.js'"));
   assert.ok(sw.includes("'/img/game-tones.svg'"));

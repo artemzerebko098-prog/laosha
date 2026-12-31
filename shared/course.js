@@ -22,7 +22,14 @@ export function lessonMinutes(lesson = {}) {
 }
 
 export function lessonShortTitle(lesson = {}) {
-  return lesson.shortTitle || lesson.title || 'Урок';
+  return lesson.title || lesson.shortTitle || 'Урок';
+}
+
+export function lessonOutcome(lesson = {}) {
+  if (lesson.outcome) return lesson.outcome;
+  const minutes = lessonMinutes(lesson);
+  const title = lesson.title || 'этот урок';
+  return `За ${minutes} минут разберёшь тему «${title}»`;
 }
 
 export function lessonWordCount(lesson = {}) {

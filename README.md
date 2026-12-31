@@ -23,7 +23,10 @@ npm start
 
 ```bash
 npm test
+node scripts/validate-dictionary.mjs
 ```
+
+Словарь курса и расширенный поиск лежат в `data/dictionary-extended.json`. Формат и лицензии описаны в `docs/DICTIONARY.md`.
 
 ## Синхронизация
 

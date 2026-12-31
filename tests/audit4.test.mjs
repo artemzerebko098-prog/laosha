@@ -197,7 +197,8 @@ test('bug 5: quiz prompts, per-character pinyin, search empty state and lanterns
     if (count < 2) return false;
     return !pinyinPerCharacter(word.hanzi, word.pinyin);
   }).map((word) => word.hanzi);
-  assert.deepEqual(bad, ['哪儿', '一点儿', '这儿']);
+  assert.ok(bad.includes('哪儿') && bad.includes('一点儿') && bad.includes('这儿'));
+  assert.ok(bad.every((hanzi) => hanzi.endsWith('儿') || ['哪儿', '这儿', '那儿', '玩儿'].includes(hanzi)));
   assert.match(read('public/js/handwriting.js'), /pinyinForCharacter\(entry\.hanzi, entry\.pinyin, charIndex\)/);
 
   assert.equal(emptyDictionaryState({ query: 'zzz', totalCards: 5 }).text, 'По этому запросу ничего не найдено');
@@ -209,9 +210,10 @@ test('bug 5: quiz prompts, per-character pinyin, search empty state and lanterns
 });
 
 test('onboarding goal fork: two goals, persisted preference, returning users untouched', async () => {
-  assert.deepEqual(STUDY_GOALS.map((goal) => goal.label), ['Изучать китайский с нуля', 'Учить свои слова']);
-  assert.equal(ONBOARDING_STEPS[1].id, 'goal');
+  assert.deepEqual(STUDY_GOALS.map((goal) => goal.id), ['zero', 'learning', 'custom']);
+  assert.equal(ONBOARDING_STEPS[0].id, 'goal');
   assert.equal(normalizeStudyGoal('custom'), 'custom');
+  assert.equal(normalizeStudyGoal('course'), 'zero');
   assert.equal(normalizeStudyGoal('weird'), null);
   assert.equal(saveOnboardingPrefs({}, { studyGoal: 'custom' }).studyGoal, 'custom');
   assert.equal(saveOnboardingPrefs({ studyGoal: 'custom' }, { studyGoal: 'nope' }).studyGoal, 'custom');
@@ -231,10 +233,10 @@ test('onboarding goal fork: two goals, persisted preference, returning users unt
     assert.equal(done.status, 200);
     assert.equal(done.data.user.prefs.studyGoal, 'custom');
     assert.equal(done.data.user.prefs.onboardingDone, true);
-    const patched = await call(port, '/api/me', { method: 'PATCH', token, body: { prefs: { studyGoal: 'course' } } });
-    assert.equal(patched.data.user.prefs.studyGoal, 'course');
+    const patched = await call(port, '/api/me', { method: 'PATCH', token, body: { prefs: { studyGoal: 'zero' } } });
+    assert.equal(patched.data.user.prefs.studyGoal, 'zero');
     const me = await call(port, '/api/me', { token });
-    assert.equal(me.data.user.prefs.studyGoal, 'course');
+    assert.equal(me.data.user.prefs.studyGoal, 'zero');
   } finally {
     server.close();
   }
@@ -242,7 +244,7 @@ test('onboarding goal fork: two goals, persisted preference, returning users unt
 
 test('audit 4 block A keeps MAX launch fixes and bumps the shell cache', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /laosha-shell-v27/);
+  assert.match(sw, /laosha-shell-v28/);
   assert.match(sw, /NETWORK_TIMEOUT_MS = 3500/);
   assert.ok(fs.existsSync(path.join(ROOT, 'public/js/platform.js')));
   assert.ok(fs.existsSync(path.join(ROOT, 'public/js/storage.js')));

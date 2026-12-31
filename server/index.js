@@ -18,7 +18,7 @@ import {
   recommendPlacement,
   scoreAssessment,
 } from '../shared/assessments.js';
-import { suggestWords, numberedToMarked } from '../shared/pinyin.js';
+import { suggestWords, suggestWordGroups, numberedToMarked } from '../shared/pinyin.js';
 import { schedule, RATINGS } from '../shared/srs.js';
 import { readClientClock, startOfLocalDayIso } from '../shared/clock.js';
 import { applyActivity, displayStreak, STARTING_FREEZES } from '../shared/streak.js';
@@ -987,7 +987,15 @@ export async function createApp({
       const source = hsk ? wordsForLevel(dictionary, hsk) : dictionary;
       if (!query) return send(res, 200, { words: source, count: source.length, hsk: hsk || null });
       const marked = /[1-5]/.test(query) ? numberedToMarked(query) : query;
-      return send(res, 200, { words: suggestWords(source, marked, limit), query: marked, hsk: hsk || null });
+      const groups = suggestWordGroups(source, query, limit);
+      const words = groups.primary.length ? groups.primary : groups.secondary;
+      return send(res, 200, {
+        words,
+        primary: groups.primary,
+        secondary: groups.secondary,
+        query: marked,
+        hsk: hsk || null,
+      });
     }
 
     if (method === 'GET' && pathname === '/api/lessons') {
@@ -1006,7 +1014,8 @@ export async function createApp({
             number: lesson.number,
             hskLevel: lesson.hskLevel || 1,
             title: lesson.title,
-            shortTitle: lesson.shortTitle || lesson.title,
+            shortTitle: lesson.title,
+            outcome: lesson.outcome || '',
             kicker: lesson.kicker,
             minutes: lesson.minutes,
             summary: lesson.summary,

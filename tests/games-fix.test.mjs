@@ -22,14 +22,14 @@ import {
 
 const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
 
-test('random pool scopes: HSK 1 / HSK 1–2 / Всё (407 words incl. notebook words)', () => {
-  assert.equal(dictionary.length, 407);
-  assert.equal(cardsForGameSource([], dictionary, { source: 'random-hsk1', hskLevel: 1 }).length, dictionary.filter((w) => Number(w.hsk) <= 1).length);
-  assert.equal(cardsForGameSource([], dictionary, { source: 'random-hsk12', hskLevel: 1 }).length, 407);
-  assert.equal(cardsForGameSource([], dictionary, { source: 'random-all', hskLevel: 1 }).length, 407);
-  assert.equal(cardsForGameSource([], dictionary, { source: 'random', hskLevel: 1 }).length, 407);
+test('random pool scopes: HSK 1 / HSK 1–2 / Всё (shared dictionary)', () => {
+  assert.ok(dictionary.length >= 1500);
+  assert.equal(cardsForGameSource([], dictionary, { source: 'random-hsk1', hskLevel: 1 }).length, dictionary.filter((w) => Number(w.hsk) === 1).length);
+  assert.equal(cardsForGameSource([], dictionary, { source: 'random-hsk12', hskLevel: 1 }).length, dictionary.filter((w) => Number(w.hsk) === 1 || Number(w.hsk) === 2).length);
+  assert.equal(cardsForGameSource([], dictionary, { source: 'random-all', hskLevel: 1 }).length, dictionary.length);
+  assert.equal(cardsForGameSource([], dictionary, { source: 'random', hskLevel: 1 }).length, dictionary.length);
   // legacy «Все слова курса» still respects the user's level
-  assert.equal(cardsForGameSource([], dictionary, { source: 'course', hskLevel: 1 }).length, 166);
+  assert.equal(cardsForGameSource([], dictionary, { source: 'course', hskLevel: 1 }).length, dictionary.filter((w) => Number(w.hsk) === 1).length);
   assert.equal(GAME_SOURCES[1].id, 'random');
   assert.equal(GAME_SOURCES[1].label, 'Случайные слова');
   assert.ok(isRandomSource('random-all'));
@@ -160,5 +160,5 @@ test('俄罗斯 pinyin is capitalized and suggestion hanzi stays on one line', (
   const css = read('../public/css/app.css');
   assert.match(css, /\.suggest \.hz \{[^}]*white-space: nowrap/);
   assert.ok(css.includes('max-width: 640px'));
-  assert.ok(read('../public/sw.js').includes('laosha-shell-v27'));
+  assert.ok(read('../public/sw.js').includes('laosha-shell-v28'));
 });

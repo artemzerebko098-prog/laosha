@@ -21,7 +21,10 @@ export function shuffle(list, rng = Math.random) {
 
 export function gamePool(cards = [], dictionary = [], { fallback = true, hskLevel = 1 } = {}) {
   const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
-  const levelWords = dictionary.filter((word) => Number(word.hsk) <= maxLevel);
+  const levelWords = dictionary.filter((word) => {
+    const level = Number(word.hsk);
+    return level >= 1 && level <= maxLevel;
+  });
   const useFallback = Boolean(fallback) && cards.length < 4;
   const source = (useFallback ? levelWords : cards)
     .map((entry) => ({
@@ -139,12 +142,14 @@ export function buildWaveItems(pool, target, size, rng = Math.random) {
   const others = pool.filter((item) => item.hanzi !== target.hanzi);
   const clear = [];
   const ambiguous = [];
+  const need = Math.max(0, wanted - 1);
   for (const item of shuffle(others, rng)) {
     const clash = ambiguousPair(item, target) || clear.some((picked) => ambiguousPair(item, picked));
     (clash ? ambiguous : clear).push(item);
+    if (clear.length >= need) break;
   }
   // prefer unambiguous distractors; fill with the rest only if the pool is too small
-  const distractors = clear.concat(shuffle(ambiguous, rng)).slice(0, Math.max(0, wanted - 1));
+  const distractors = clear.concat(shuffle(ambiguous, rng)).slice(0, need);
   const items = shuffle([target, ...distractors], rng);
   const copies = items.filter((item) => item.hanzi === target.hanzi).length;
   if (copies !== 1) throw new Error('wave must contain the target exactly once');

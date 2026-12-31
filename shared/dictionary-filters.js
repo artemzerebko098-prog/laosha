@@ -52,11 +52,12 @@ export function isReinforcingCard(card) {
 export function cardHskLevel(card, dictionaryById = null) {
   if (isCustomCard(card)) return 0;
   const direct = Number(card?.hsk ?? card?.hskLevel);
-  if (direct === 1 || direct === 2) return direct;
+  if (direct === 1 || direct === 2 || direct === 3 || direct === 4) return direct;
   const dictId = card?.dictId || card?.dict_id;
   const word = dictId && dictionaryById?.get ? dictionaryById.get(dictId) : null;
   const level = Number(word?.hsk);
-  return level === 2 ? 2 : 1;
+  if (level === 1 || level === 2 || level === 3 || level === 4) return level;
+  return 0;
 }
 
 export function filterDictionaryCards(cards = [], filter = 'all', now = Date.now(), dictionaryById = null) {

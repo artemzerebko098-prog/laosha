@@ -56,6 +56,6 @@ test('Site Audit #7: index.html auto-retries app.js load failure and sw.js is v2
   assert.ok(html.includes('id="laosha-app-script"'), 'index.html tags app.js script');
 
   const sw = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8');
-  assert.match(sw, /const CACHE = 'laosha-shell-v27'/);
+  assert.match(sw, /const CACHE = 'laosha-shell-v28'/);
   assert.ok(sw.includes('for (let attempt = 0; attempt < 2; attempt += 1)'), 'sw.js retries transient module fetch');
 });

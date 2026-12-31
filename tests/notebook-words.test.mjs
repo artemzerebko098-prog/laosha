@@ -9,7 +9,7 @@ test('dictionary has zero duplicate hanzi and includes all 80 added notebook wor
   const hanziList = dictionary.map((w) => w.hanzi);
   const unique = new Set(hanziList);
   assert.equal(unique.size, hanziList.length, 'dictionary must not contain duplicate hanzi');
-  assert.equal(dictionary.length, 407);
+  assert.ok(dictionary.length >= 1500);
   for (const h of ADDED_HANZI) {
     assert.ok(unique.has(h), `missing added word: ${h}`);
   }

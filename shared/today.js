@@ -59,7 +59,7 @@ export function resolveTodayState({
   const completed = Number(lessonsCompleted) || 0;
   if (completed <= 0) {
     // Слово 你好 из знакомства и слова уроков не считаются: смотрим только на слова, добавленные самим человеком.
-    if ((Number(customCount) || 0) > 0 || studyGoal === 'custom') return TODAY_SELF_STUDY;
+    if ((Number(customCount) || 0) > 0 || studyGoal === 'custom' || studyGoal === 'learning') return TODAY_SELF_STUDY;
     return 1;
   }
   if (dailyPlanDone(daily, dailyGoal)) return 4;

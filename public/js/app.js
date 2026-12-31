@@ -1,4 +1,4 @@
-import { numberedToMarked, plainPinyin, suggestWords, toneOfSyllable } from '/shared/pinyin.js';
+import { numberedToMarked, plainPinyin, suggestWords, suggestWordGroups, toneOfSyllable } from '/shared/pinyin.js';
 import { store } from './storage.js';
 import { initPlatform } from './platform.js';
 import { previewLabels } from '/shared/srs.js';
@@ -38,7 +38,7 @@ import { buildDeckTestSession } from '/shared/deck-quiz.js';
 import { DEFAULT_REMINDER_PREFS, REMINDER_TIME_OPTIONS } from '/shared/reminders.js';
 import { resolveShortcut } from '/shared/shortcuts.js';
 import { chapterArt } from '/shared/chapter-art.js';
-import { lessonMetaLine, lessonShortTitle, levelProgress, nextCourseLesson } from '/shared/course.js';
+import { lessonMetaLine, lessonOutcome, lessonShortTitle, levelProgress, nextCourseLesson } from '/shared/course.js';
 import {
   CHAPTER_CHECKPOINTS,
   chapterReady,
@@ -231,7 +231,7 @@ const FAQ = [
   },
   {
     q: 'Можно ли добавить слово без тонов?',
-    a: 'Да. Во вкладке «Практика» открой «Мой словарь», нажми «Добавить» и набери ma, nihao или ni3 hao3. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
+    a: 'Да. Во вкладке «Практика» открой «Мои слова», нажми «Добавить» и напиши слово по-русски, иероглифами или пиньинем. Лаоша предложит варианты из словаря, а цифры тонов превратит в знаки вроде nǐ hǎo.',
   },
   {
     q: 'Как синхронизировать колоду?',
@@ -718,7 +718,21 @@ function routeButtons(route) {
 }
 
 function studyGoal() {
-  return state.user?.prefs?.studyGoal || store.get('laosha.studyGoal') || null;
+  const raw = state.user?.prefs?.studyGoal || store.get('laosha.studyGoal') || null;
+  if (raw === 'course') return 'zero';
+  return raw;
+}
+
+function featureUses(key) {
+  return Number(store.get(`laosha.uses.${key}`) || 0);
+}
+
+function bumpFeatureUse(key) {
+  store.set(`laosha.uses.${key}`, String(featureUses(key) + 1));
+}
+
+function showFeatureHint(key, limit = 3) {
+  return featureUses(key) < limit;
 }
 
 function renderSelfStudyToday(model) {
@@ -821,12 +835,13 @@ function practiceCountLabel(kind) {
 }
 
 function renderPractice() {
+  bumpFeatureUse('practice');
   const due = dueCards().length;
   const cards = [
-    { action: 'start-review', icon: 'repeat', title: 'Повторение', text: 'Слова, которые пора освежить в памяти.', count: practiceCountLabel('review') },
-    { action: 'start-flashcards', icon: 'cards', title: 'Карточки', text: 'Свободная тренировка всей колоды.', count: practiceCountLabel('cards') },
-    { action: 'open-words', icon: 'book', title: 'Мой словарь', text: 'Поиск, добавление и правка своих слов.', count: practiceCountLabel('dict') },
-    { action: 'start-write', icon: 'pen', title: 'Прописи', text: 'Пиши иероглиф черта за чертой.', count: practiceCountLabel('write') },
+    { action: 'start-review', icon: 'repeat', title: 'Повторить сегодня', text: 'Слова, которые пора освежить в памяти.', count: practiceCountLabel('review') },
+    { action: 'start-flashcards', icon: 'cards', title: 'Учить карточки', text: 'Свободная тренировка всей колоды.', count: practiceCountLabel('cards') },
+    { action: 'open-words', icon: 'book', title: 'Мои слова', text: 'Словарь, наборы и свои карточки.', count: practiceCountLabel('dict') },
+    { action: 'start-write', icon: 'pen', title: 'Тренировать написание', text: 'Пиши иероглиф черта за чертой.', count: practiceCountLabel('write') },
     { action: 'start-builder', icon: 'puzzle', title: 'Сборка предложений', text: 'Грамматика и порядок слов в живых фразах.', count: practiceCountLabel('builder') },
     { action: 'start-listening', icon: 'speaker', title: 'На слух', text: 'Узнавай слово только по звучанию — без подсказки иероглифов.', count: practiceCountLabel('listening') },
     { action: 'start-quiz', icon: 'bolt', title: 'Быстрый тест', text: 'Короткая проверка, что уже держится в памяти.', count: practiceCountLabel('quiz') },
@@ -838,7 +853,7 @@ function renderPractice() {
       <div>
         <p class="eyebrow">практика</p>
         <h2>Практика</h2>
-        <p class="lede">Выбери, что хочешь потренировать</p>
+        ${showFeatureHint('practice') ? '<p class="lede">Выбери, что хочешь потренировать</p>' : ''}
       </div>
     </section>
     <button class="secondary add-word-bar" type="button" data-action="add-word">＋ Добавить слово</button>
@@ -1435,9 +1450,9 @@ function renderWords() {
   return `
     <button class="back-link" type="button" data-action="${back}">${backLabel}</button>
     <div class="row">
-      <h2 class="grow">Мой словарь</h2>
+      <h2 class="grow">Мои слова</h2>
       <div class="dict-head-actions">
-        <button class="ghost" type="button" data-action="bulk-import">Списком</button>
+        <button class="secondary" type="button" data-action="bulk-import">Добавить списком</button>
         <button class="ghost" type="button" data-action="add-word">＋ Слово</button>
       </div>
     </div>
@@ -1467,6 +1482,19 @@ function renderMiniCheck() {
   if (!mc || !mc.pack) return renderToday();
   const { pack, index, picked, score, done, missed } = mc;
   if (done) {
+    if (mc.saved) {
+      const count = mc.savedCards?.length || pack.items.length;
+      return `
+      <div class="summary">
+        <p class="eyebrow">${esc(pack.title)}</p>
+        <h2>Слова уже у тебя</h2>
+        <p class="lede">Можно сразу потренировать именно эти ${count} ${plural(count, 'слово', 'слова', 'слов')}.</p>
+      </div>
+      <div class="stack" style="margin-top:16px">
+        <button class="primary" type="button" data-action="minicheck-train-saved">Потренировать эти слова</button>
+        <button class="ghost" type="button" data-action="go-today">Начать учить китайский</button>
+      </div>`;
+    }
     return `
       <div class="summary">
         <p class="eyebrow">${esc(pack.title)}</p>
@@ -1476,7 +1504,7 @@ function renderMiniCheck() {
       <div class="stack" style="margin-top:16px">
         ${missed.length ? `<button class="primary" type="button" data-action="minicheck-save-missed">Сохранить сложные слова (${missed.length})</button>` : ''}
         <button class="${missed.length ? 'ghost' : 'primary'}" type="button" data-action="minicheck-save-all">Сохранить весь набор в словарь</button>
-        <button class="ghost" type="button" data-action="go-today">Открыть Лаошу</button>
+        <button class="ghost" type="button" data-action="go-today">Начать учить китайский</button>
       </div>`;
   }
   const item = pack.items[index];
@@ -1516,7 +1544,7 @@ function renderSharedDeck() {
         <p class="lede">${esc(sd.error || 'Её отозвали или она устарела.')}</p>
       </div>
       <div class="stack" style="margin-top:16px">
-        <button class="primary" type="button" data-action="go-today">Открыть Лаошу</button>
+        <button class="primary" type="button" data-action="go-today">Начать учить китайский</button>
       </div>`;
   }
   const { title, description, cards, cardCount } = sd.data;
@@ -1604,7 +1632,7 @@ function renderLessons() {
               ${visual === 'current' ? mascotImg('teach', 'station-mascot', '') : ''}
               <button class="route-node" type="button" data-lesson="${esc(lesson.id)}" aria-label="Урок ${lesson.number}: ${esc(lesson.title)}">${mark}</button>
               <button class="route-copy" type="button" data-lesson="${esc(lesson.id)}">
-                <strong>${esc(lessonShortTitle(lesson))}</strong>
+                <strong>${esc(lesson.title)}</strong>
                 <span>${esc(lessonMetaLine(lesson))}</span>
                 ${visual === 'in-progress' ? progressLine(lesson.theoryDone ? 0.7 : 0.35) : ''}
               </button>
@@ -1722,7 +1750,9 @@ function renderLesson() {
       <div class="stack">
         ${(quiz?.missIds || []).length ? `<p class="lede">Ошибки к повторению: ${quiz.missIds.length}. Их можно сразу разобрать в практике.</p>
           <button class="primary" type="button" data-action="start-errors">Разобрать ошибки</button>` : '<p class="lede">Ошибок для разбора нет.</p>'}
-        <button class="${(quiz?.missIds || []).length ? 'ghost' : 'primary'}" type="button" data-action="start-review">Закрепить знания</button>
+        <button class="${(quiz?.missIds || []).length ? 'ghost' : 'primary'}" type="button" data-action="review-lesson-words">Повторить слова урока</button>
+        <button class="ghost" type="button" data-action="drill-hard-words">Разобрать сложные слова</button>
+        ${nextLesson() && nextLesson().id !== lesson.id ? `<button class="ghost" type="button" data-lesson="${esc(nextLesson().id)}">Следующий урок: ${esc(nextLesson().title)}</button>` : ''}
         <button class="ghost" type="button" data-action="go-lessons">Все уроки</button>
       </div>` : `
       <div class="summary">
@@ -1830,6 +1860,7 @@ function renderLesson() {
       <div class="grow">
         <p class="eyebrow">урок ${lesson.number} · ${esc(lesson.kicker)}</p>
         <h2>${esc(lesson.title)}</h2>
+        ${flow.stepIndex === 0 && flow.stage !== 'complete' ? `<p class="lede lesson-outcome">${esc(lessonOutcome(lesson))}</p>` : ''}
       </div>
       <button class="ghost" type="button" data-action="toggle-cheat">Шпаргалка урока</button>
     </div>
@@ -2005,10 +2036,11 @@ function renderProfile() {
     <section class="settings-card profile-section">
       <p class="eyebrow">настройки обучения</p>
       <h3>Ритм и звук</h3>
-      <p class="meta">Что на главной в начале</p>
-      <div class="segment" role="group" aria-label="Цель занятий">
-        <button type="button" data-study-goal="course" class="${studyGoal() === 'custom' ? '' : 'on'}">Курс с нуля</button>
-        <button type="button" data-study-goal="custom" class="${studyGoal() === 'custom' ? 'on' : ''}">Свои слова</button>
+      <p class="meta">Зачем ты в Лаоше</p>
+      <div class="stack goal-choices">
+        <button type="button" data-study-goal="zero" class="option ${studyGoal() === 'zero' || !studyGoal() ? 'on' : ''}">🌱 Учить китайский с нуля</button>
+        <button type="button" data-study-goal="learning" class="option ${studyGoal() === 'learning' ? 'on' : ''}">📚 Уже учу китайский</button>
+        <button type="button" data-study-goal="custom" class="option ${studyGoal() === 'custom' ? 'on' : ''}">🧠 Запоминать свои слова</button>
       </div>
       <div class="segment three" role="group" aria-label="Цель дня">
         ${[5, 10, 15].map((item) => `<button type="button" data-goal-pref="${item}" class="${goal === item ? 'on' : ''}">${item} мин</button>`).join('')}
@@ -3309,9 +3341,9 @@ async function saveMiniCheckWords(onlyMissed) {
     state.decks = data.decks || state.decks;
     trackEvent('bulk_import_done', bulkCountBucket(data.added));
     toast(`Сохранено в набор «${mc.pack.deckTitle}»`);
-    state.view = 'words';
-    state.wordTab = 'decks';
-    state.activeDeckId = data.deck?.id || null;
+    const savedHanzi = new Set(source.map((item) => item.hanzi));
+    const justSaved = (state.cards || []).filter((card) => savedHanzi.has(card.hanzi));
+    state.miniCheck = { ...mc, saved: true, savedCards: justSaved };
     render();
   } catch (error) {
     toast(error.message);
@@ -3387,9 +3419,14 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
     ${card ? '<p class="lede">Можно поправить иероглиф, пиньинь, перевод и примеры.</p>' : ''}
     <div class="word-form">
       ${card ? '' : `
-        <div class="field"><label for="pinyin-query">Найди слово: пиньинь без тонов, цифры тонов или иероглиф</label><input id="pinyin-query" autocomplete="off" placeholder="Например: ma, nihao, xie xie" value="${esc(prefill)}"></div>
+        <div class="field field-main"><label for="pinyin-query">Какое слово будем учить?</label><input id="pinyin-query" autocomplete="off" placeholder="Напиши по-русски, иероглифами или пиньинем" value="${esc(prefill || hanzi || pinyin || translation)}"></div>
         <div class="preview-py" id="py-preview"></div>
-        <div class="suggest" id="suggest"></div>`}
+        <div class="suggest" id="suggest"></div>
+        <div class="card-preview" id="card-preview" hidden></div>
+        <p class="missing-dict" id="missing-dict" hidden>нет в словаре</p>
+        <button class="secondary bulk-visible" type="button" id="open-bulk-from-sheet">Добавить списком · до 150 строк</button>
+        <details class="word-manual">
+          <summary>Поправить вручную</summary>`}
       <div class="field"><label for="f-hanzi">Иероглиф</label><input id="f-hanzi" value="${esc(card?.hanzi || hanzi || '')}" autocomplete="off"></div>
       <div class="word-form-pair">
         <div class="field"><label for="f-pinyin">Пиньинь</label><input id="f-pinyin" value="${esc(card?.pinyin || pinyin || '')}" autocomplete="off"></div>
@@ -3402,11 +3439,12 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
         ${examplesEditor(card?.examples)}
         <div class="field"><label for="f-notes">Заметка</label><textarea id="f-notes">${esc(card?.notes || '')}</textarea></div>
       </details>
+      ${card ? '' : '</details>'}
       ${card ? '<button class="danger" type="button" id="delete-word">Удалить из колоды</button>' : ''}
     </div>
     <div class="sheet-footer">
-      <button class="primary" type="button" id="save-word">Сохранить</button>
-      ${card ? '' : '<button class="ghost" type="button" id="save-word-more">Сохранить и добавить ещё</button>'}
+      <button class="primary" type="button" id="save-word">${card ? 'Сохранить' : 'Добавить'}</button>
+      ${card ? '' : '<button class="ghost" type="button" id="save-word-more">Добавить и взять ещё</button>'}
     </div>
   `, (root) => {
     root.querySelector('.sheet')?.classList.add('sheet-word');
@@ -3419,6 +3457,25 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
       pinyin: root.querySelector('#f-pinyin').value.trim(),
       ru: root.querySelector('#f-ru').value.trim(),
     });
+    const previewCard = root.querySelector('#card-preview');
+    const missing = root.querySelector('#missing-dict');
+    const paintPreview = (word) => {
+      if (!previewCard) return;
+      if (!word) {
+        previewCard.hidden = true;
+        previewCard.innerHTML = '';
+        return;
+      }
+      const example = word.examples?.[0];
+      previewCard.hidden = false;
+      previewCard.innerHTML = `
+        <div class="hanzi">${esc(word.hanzi)}</div>
+        <div class="pinyin">${pyHtml(word.pinyin)}</div>
+        <p class="translation">${esc(word.ru)}</p>
+        <button class="chip speak-chip" type="button" data-speak-text="${esc(word.hanzi)}">${icon('speaker')} Слушать</button>
+        ${example?.zh ? `<div class="callout"><strong>Пример</strong><p>${esc(example.zh)}${example.ru ? ` · ${esc(example.ru)}` : ''}</p></div>` : ''}`;
+      previewCard.querySelector('[data-speak-text]')?.addEventListener('click', () => play(word.hanzi, 1));
+    };
     const fill = (word) => {
       root.querySelector('#f-hanzi').value = word.hanzi;
       root.querySelector('#f-pinyin').value = word.pinyin;
@@ -3430,6 +3487,8 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
       root.dataset.dictId = word.id;
       picked = { id: word.id, hanzi: word.hanzi, pinyin: word.pinyin, ru: word.ru };
       if (suggest) suggest.innerHTML = '';
+      if (missing) missing.hidden = true;
+      paintPreview(word);
     };
     // Если после выбора подсказки человек сам поменял иероглиф, пиньинь или перевод — это уже его слово, связь со словарём снимаем.
     const syncDictLink = () => {
@@ -3446,8 +3505,15 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
       const raw = query.value.trim();
       const marked = /[1-5]/.test(raw) ? numberedToMarked(raw) : '';
       preview.textContent = marked ? `С тонами: ${marked}` : '';
-      const words = suggestWords(state.dictionary, marked || raw, 8);
-      suggest.innerHTML = words.map((word) => `
+      const groups = suggestWordGroups(state.dictionary, raw, 8);
+      const words = groups.primary.length ? groups.primary : groups.secondary;
+      if (missing) missing.hidden = Boolean(!raw || words.length);
+      if (!words.length) paintPreview(null);
+      else if (!picked) paintPreview(words[0]);
+      const secondaryNote = !groups.primary.length && groups.secondary.length
+        ? '<p class="meta">Похожие совпадения внутри других слов</p>'
+        : '';
+      suggest.innerHTML = secondaryNote + words.map((word) => `
         <div class="suggest-row">
           <button type="button" data-pick="${esc(word.id)}">
             <span class="hz">${esc(word.hanzi)}</span>
@@ -3473,7 +3539,14 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
       });
     };
     query?.addEventListener('input', refreshSuggest);
-    if (query && prefill) refreshSuggest();
+    if (query && (prefill || hanzi || pinyin || translation)) refreshSuggest();
+    root.querySelector('#open-bulk-from-sheet')?.addEventListener('click', () => {
+      closeSheet();
+      bulkImportSheet(state.activeDeckId || '');
+    });
+    if (!card && (pinyin || hanzi)) {
+      if (pinyin) root.querySelector('#f-pinyin').value = /[1-5]/.test(pinyin) ? numberedToMarked(pinyin) : pinyin;
+    }
     bindAddExample(root);
     root.querySelector('#f-pinyin').addEventListener('blur', (event) => {
       if (/[1-5]/.test(event.target.value)) {
@@ -3481,8 +3554,25 @@ function wordSheet(card = null, { prefill = '', hanzi = '', pinyin = '', transla
         syncDictLink();
       }
     });
+    query?.addEventListener('blur', () => {
+      const raw = query.value.trim();
+      if (!raw || picked) return;
+      if (/[1-5]/.test(raw) || /^[a-züv:]+$/i.test(raw.replace(/\s+/g, ''))) {
+        const markedPy = numberedToMarked(raw);
+        if (markedPy && !root.querySelector('#f-pinyin').value) root.querySelector('#f-pinyin').value = markedPy;
+      }
+    });
     const save = async (addMore) => {
       syncDictLink();
+      const queryRaw = root.querySelector('#pinyin-query')?.value.trim() || '';
+      if (!card && queryRaw && !root.querySelector('#f-hanzi').value.trim() && !root.querySelector('#f-pinyin').value.trim()) {
+        if (/[\u4e00-\u9fff]/.test(queryRaw)) root.querySelector('#f-hanzi').value = queryRaw;
+        else if (/[а-яё]/i.test(queryRaw)) root.querySelector('#f-ru').value = queryRaw;
+        else root.querySelector('#f-pinyin').value = /[1-5]/.test(queryRaw) ? numberedToMarked(queryRaw) : queryRaw;
+      }
+      if (/[1-5]/.test(root.querySelector('#f-pinyin').value)) {
+        root.querySelector('#f-pinyin').value = numberedToMarked(root.querySelector('#f-pinyin').value);
+      }
       const payload = {
         hanzi: root.querySelector('#f-hanzi').value.trim(),
         pinyin: root.querySelector('#f-pinyin').value.trim(),
@@ -4355,6 +4445,22 @@ view.addEventListener('click', async (event) => {
     await saveMiniCheckWords(false);
     return;
   }
+  if (target.dataset.action === 'minicheck-train-saved') {
+    const cards = state.miniCheck?.savedCards || [];
+    startReview(cards.length ? cards : state.cards.slice(0, 5), { mode: 'flashcards', limit: 20 });
+    return;
+  }
+  if (target.dataset.action === 'review-lesson-words' && state.lesson) {
+    const ids = new Set(state.lesson.vocab || []);
+    const cards = state.cards.filter((card) => ids.has(card.dictId));
+    startReview(cards.length ? cards : state.cards, { limit: 20 });
+    return;
+  }
+  if (target.dataset.action === 'drill-hard-words') {
+    const hard = state.cards.filter((card) => Number(card.lapses) > 0 || card.lastRating === 'again' || card.last_rating === 'again');
+    startReview(hard.length ? hard : state.cards, { limit: 20 });
+    return;
+  }
   if (target.dataset.action === 'clone-shared-deck' && state.sharedDeck?.siteDeckSlug && state.sharedDeck?.data?.cards?.length) {
     try {
       const sdData = state.sharedDeck.data;
@@ -4927,7 +5033,7 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.studyGoal) {
-    const goal = target.dataset.studyGoal === 'custom' ? 'custom' : 'course';
+    const goal = ['zero', 'learning', 'custom'].includes(target.dataset.studyGoal) ? target.dataset.studyGoal : 'zero';
     store.set('laosha.studyGoal', goal);
     try {
       const data = await api('/api/me', { method: 'PATCH', body: { prefs: { studyGoal: goal } } });
@@ -4967,7 +5073,7 @@ view.addEventListener('click', async (event) => {
         if (result.studyGoal) store.set('laosha.studyGoal', result.studyGoal);
         state.view = 'today';
         render();
-        if (result.studyGoal === 'custom' && !result.skipped) wordSheet();
+        if ((result.studyGoal === 'custom' || result.studyGoal === 'learning') && !result.skipped) wordSheet();
       },
     });
     return;
@@ -5599,7 +5705,7 @@ async function boot() {
           trackEvent('onboarding_goal_picked', result.studyGoal || 'course');
           state.view = 'today';
           render();
-          if (result.studyGoal === 'custom' && !result.skipped) wordSheet();
+          if ((result.studyGoal === 'custom' || result.studyGoal === 'learning') && !result.skipped) wordSheet();
         },
       });
     }

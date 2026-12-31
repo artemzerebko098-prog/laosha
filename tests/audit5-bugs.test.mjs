@@ -154,7 +154,7 @@ test('bug 4: resolveShareUrl uses Telegram/MAX Mini App URLs in mini-apps and or
   }
 });
 
-test('sw.js cache version is bumped to laosha-shell-v27', () => {
+test('sw.js cache version is bumped to laosha-shell-v28', () => {
   const sw = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  assert.match(sw, /const CACHE = 'laosha-shell-v27'/);
+  assert.match(sw, /const CACHE = 'laosha-shell-v28'/);
 });

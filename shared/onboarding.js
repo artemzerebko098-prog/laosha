@@ -14,20 +14,25 @@ export const FIRST_WORD = {
 export const FIRST_WORD_OPTIONS = ['Спасибо', 'Привет', 'До свидания'];
 
 export const ONBOARDING_STEPS = [
-  { id: 'hello', title: 'Знакомство' },
-  { id: 'goal', title: 'С чего начнём' },
-  { id: 'level', title: 'Уровень' },
-  { id: 'rhythm', title: 'Ритм дня' },
+  { id: 'goal', title: 'Зачем ты пришёл в Лаошу?' },
   { id: 'word', title: 'Первое слово' },
 ];
 
 export const STUDY_GOALS = [
-  { id: 'course', label: 'Изучать китайский с нуля', hint: 'Уроки по порядку, слова из курса' },
-  { id: 'custom', label: 'Учить свои слова', hint: 'Добавляй слова из учебника, тетради или уроков' },
+  { id: 'zero', label: '🌱 Хочу учить китайский с нуля', hint: 'На главной будет следующий урок' },
+  { id: 'learning', label: '📚 Уже учу китайский', hint: 'Быстро добавить слово и повторить колоду' },
+  { id: 'custom', label: '🧠 Хочу запоминать свои слова', hint: 'Сначала свои карточки и повторение' },
 ];
 
 export function normalizeStudyGoal(value) {
-  return value === 'custom' ? 'custom' : value === 'course' ? 'course' : null;
+  if (value === 'custom' || value === 'learning' || value === 'zero') return value;
+  if (value === 'course') return 'zero';
+  return null;
+}
+
+export function isSelfStudyGoal(value) {
+  const goal = normalizeStudyGoal(value);
+  return goal === 'custom' || goal === 'learning';
 }
 
 export const LEVEL_CHOICES = [
@@ -56,6 +61,7 @@ export function saveOnboardingPrefs(prefs = {}, patch = {}) {
   if (patch.onboardingDone) next.onboardingDone = true;
   const goal = normalizeStudyGoal(patch.studyGoal);
   if (goal) next.studyGoal = goal;
+  if (patch.studyGoal === 'course') next.studyGoal = 'zero';
   if (patch.firstWordLearned) next.firstWordLearned = true;
   return next;
 }

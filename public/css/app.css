@@ -71,8 +71,8 @@
   --line: #EAE7DF;
   --line-strong: #DDD9D0;
   --text: #202124;
-  --muted: #63666D;
-  --faint: #63666D;
+  --muted: #545860;
+  --faint: #545860;
   --accent: #C83F32;
   --accent-ledge: #A33228;
   --accent-soft: rgba(200, 63, 50, 0.1);
@@ -447,14 +447,15 @@ h3 { font-size: 18px; letter-spacing: -0.03em; font-weight: 700; }
   box-shadow: none;
 }
 .ghost, .text-btn, .secondary {
-  background: var(--secondary-bg);
+  background: transparent;
   color: var(--secondary-fg);
   min-height: 48px;
   padding: 0 14px;
   font-size: 16px;
-  border-color: transparent;
+  border-color: var(--line);
+  font-weight: 600;
 }
-.secondary { width: 100%; font-weight: 700; }
+.secondary { width: 100%; font-weight: 600; }
 .danger {
   color: var(--again);
   background: transparent;
@@ -1077,11 +1078,14 @@ th { color: var(--faint); font-weight: 600; font-size: 14px; }
   background: var(--overlay);
   display: flex;
   align-items: flex-end;
+  overflow: auto;
   padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
 }
 .tour-card {
   width: 100%;
-  min-height: 368px;
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  min-height: 0;
   background: var(--bg-elev);
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -1693,7 +1697,13 @@ th { color: var(--faint); font-weight: 600; font-size: 14px; }
   display: inline-flex; margin-top: 8px; padding: 4px 10px; border-radius: 999px;
   background: var(--good-soft); color: var(--good); font-weight: 700;
 }
-.onboard-card { min-height: 420px; }
+.onboard-card { min-height: 0; }
+@media (max-width: 420px) {
+  .tour-card .hero-avatar { width: 56px; height: 64px; }
+  .goal-choice { padding: 8px 12px; }
+  .goal-choice span { display: none; }
+  .tour-actions { margin-top: 8px; }
+}
 .today-welcome { grid-template-columns: 108px 1fr; }
 .lesson-intro, .write-hero, .cheat-hero {
   display: grid;
@@ -1760,6 +1770,21 @@ th { color: var(--faint); font-weight: 600; font-size: 14px; }
 }
 .goal-choice strong { font-size: 16px; }
 .goal-choice span { color: var(--muted); font-size: 13px; line-height: 1.4; }
+
+.field-main input { min-height: 52px; font-size: 18px; }
+.card-preview {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 14px;
+  margin: 0 0 12px;
+  text-align: center;
+}
+.card-preview .hanzi { font-size: 42px; }
+.missing-dict { color: var(--text); font-weight: 700; margin: 0 0 10px; }
+.bulk-visible { width: 100%; margin: 0 0 12px; }
+.word-manual { margin-top: 8px; }
+.lesson-outcome { margin-top: 6px; }
 
 .sheet.sheet-word {
   display: flex;

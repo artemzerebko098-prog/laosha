@@ -1,4 +1,4 @@
-const CACHE = 'laosha-shell-v27';
+const CACHE = 'laosha-shell-v28';
 const SHELL = [
   '/',
   '/index.html',

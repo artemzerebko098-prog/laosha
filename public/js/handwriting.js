@@ -18,7 +18,10 @@ export function hanChars(text) {
 
 export function practiceItems(cards, dictionary, { fallback = false, hskLevel = 1 } = {}) {
   const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
-  const levelWords = dictionary.filter((word) => Number(word.hsk) <= maxLevel);
+  const levelWords = dictionary.filter((word) => {
+    const level = Number(word.hsk);
+    return level >= 1 && level <= maxLevel;
+  });
   const source = cards.length ? cards : (fallback ? levelWords : []);
   const items = [];
   const seen = new Set();

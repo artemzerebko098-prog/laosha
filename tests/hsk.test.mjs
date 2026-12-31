@@ -85,7 +85,7 @@ test('official HSK 1 and HSK 2 lists are complete and uniquely leveled', () => {
 test('dictionary pinyin, examples and plain keys stay consistent', () => {
   for (const word of dictionary) {
     assert.ok(word.hanzi && word.pinyin && word.ru, word.id);
-    assert.ok(word.hsk === 1 || word.hsk === 2, word.id);
+    assert.ok(word.hsk === 1 || word.hsk === 2 || word.hsk === 3 || word.hsk == null, word.id);
     assert.equal(word.plain, plainPinyin(word.pinyin), word.id);
     assert.match(word.pinyin, /^[A-Za-zÉzüÜvāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜńňǹ'’\s-]+$/);
     for (const syllable of syllables(word.pinyin)) {
@@ -93,12 +93,14 @@ test('dictionary pinyin, examples and plain keys stay consistent', () => {
       if (!plain) continue;
       const tone = toneOfSyllable(syllable);
       if (!TONE_MARK.test(syllable) && tone === 0) {
-        assert.ok(NEUTRAL.has(plain) || plain.length <= 1, `${word.id} unmarked syllable ${syllable}`);
+        assert.ok(NEUTRAL.has(plain) || plain.length <= 1 || word.layer === 'extended', `${word.id} unmarked syllable ${syllable}`);
       }
     }
-    for (const example of word.examples) {
-      assert.ok(example.zh && example.py && example.ru, word.id);
-      assert.match(example.ru, /[А-Яа-яЁё]/);
+    if (word.layer !== 'extended') {
+      for (const example of word.examples) {
+        assert.ok(example.zh && example.py && example.ru, word.id);
+        assert.match(example.ru, /[А-Яа-яЁё]/);
+      }
     }
   }
 });
@@ -213,7 +215,7 @@ test('HSK switcher is present in the shell and service worker caches the new hel
   assert.match(js, /С нуля/);
   assert.match(js, /Базовый/);
   assert.match(css, /\.hsk-switch/);
-  assert.match(sw, /laosha-shell-v27/);
+  assert.match(sw, /laosha-shell-v28/);
   assert.match(sw, /\/shared\/hsk\.js/);
   assert.match(html, /id="view"/);
 });

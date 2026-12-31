@@ -253,6 +253,6 @@ test('share links, preview text, startapp parsing, no hardcoded amvera host, no 
     }
   }
   const sw = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8');
-  assert.match(sw, /laosha-shell-v27/);
+  assert.match(sw, /laosha-shell-v28/);
   assert.ok(sw.includes('/shared/share-preview.js'));
 });

@@ -30,7 +30,8 @@ export function hskLevelCaption(level) {
 
 export function wordHskLevel(word) {
   const level = Number(word?.hsk ?? word?.hskLevel);
-  return level === 2 ? 2 : 1;
+  if (level === 1 || level === 2 || level === 3 || level === 4) return level;
+  return 0;
 }
 
 export function lessonHskLevel(lesson) {
@@ -42,6 +43,7 @@ export function wordsForLevel(dictionary = [], level = 1, { cumulative = true } 
   const selected = normalizeHskLevel(level, { allowComingSoon: false });
   return dictionary.filter((word) => {
     const hsk = wordHskLevel(word);
+    if (hsk < 1) return false;
     return cumulative ? hsk <= selected : hsk === selected;
   });
 }

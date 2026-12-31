@@ -1,4 +1,5 @@
 import { plainPinyin, syllablesOf } from '../shared/pinyin.js';
+import extendedPack from './dictionary-extended.json' with { type: 'json' };
 
 // [id, hanzi, pinyin, ru, hsk, pos, examples]
 const RAW = [
@@ -421,22 +422,65 @@ function normalize(entry) {
     ru,
     hsk,
     pos,
+    layer: 'curated',
+    freq: null,
+    needs_review: false,
+    source: 'laosha-course',
     plain: plainPinyin(pinyin),
     syllables: syllablesOf(pinyin),
     examples: examples.map(([zh, py, ruText]) => ({ zh, py, ru: ruText })),
   };
 }
 
+function normalizeExtended(entry) {
+  const examples = entry.example_zh
+    ? [{ zh: entry.example_zh, py: entry.example_py || '', ru: entry.example_ru || '' }]
+    : [];
+  return {
+    id: entry.id || `ext-${entry.hanzi}`,
+    hanzi: entry.hanzi,
+    pinyin: entry.pinyin,
+    ru: entry.ru,
+    hsk: entry.hsk ?? null,
+    pos: entry.pos || '',
+    layer: 'extended',
+    freq: entry.freq ?? null,
+    needs_review: Boolean(entry.needs_review),
+    source: entry.source || 'extended',
+    plain: plainPinyin(entry.pinyin),
+    syllables: syllablesOf(entry.pinyin),
+    examples,
+  };
+}
+
 const seen = new Set();
+const seenHanzi = new Set();
 export const dictionary = [];
 for (const entry of RAW) {
   const word = normalize(entry);
-  if (seen.has(word.id)) continue;
+  if (seen.has(word.id) || seenHanzi.has(word.hanzi)) continue;
   seen.add(word.id);
+  seenHanzi.add(word.hanzi);
   dictionary.push(word);
 }
 
+for (const entry of extendedPack.entries || []) {
+  if (entry.layer !== 'extended') continue;
+  if (seenHanzi.has(entry.hanzi)) continue;
+  const word = normalizeExtended(entry);
+  if (seen.has(word.id)) continue;
+  seen.add(word.id);
+  seenHanzi.add(word.hanzi);
+  dictionary.push(word);
+}
+
+for (const word of dictionary) {
+  const exported = (extendedPack.entries || []).find((entry) => entry.hanzi === word.hanzi);
+  if (exported?.freq != null) word.freq = exported.freq;
+}
+
 export const dictionaryById = new Map(dictionary.map((word) => [word.id, word]));
+export const curatedDictionary = dictionary.filter((word) => word.layer === 'curated');
 
 export const STARTER_IDS = [
   'nihao', 'xiexie', 'bukeqi', 'zaijian', 'duibuqi', 'qing',

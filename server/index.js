@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createMaxWebhook, maxWebhookSecret } from './max-webhook.js';
+import { createAutopost } from './autopost.js';
 import { fileURLToPath } from 'node:url';
 import { dictionary, dictionaryById, STARTER_IDS } from '../data/dictionary.js';
 import { MARATHON_ART } from './marathon-art.js';
@@ -17,7 +18,7 @@ import {
   recommendPlacement,
   scoreAssessment,
 } from '../shared/assessments.js';
-import { suggestWords, numberedToMarked } from '../shared/pinyin.js';
+import { suggestWords, suggestWordGroups, numberedToMarked } from '../shared/pinyin.js';
 import { schedule, RATINGS } from '../shared/srs.js';
 import { readClientClock, startOfLocalDayIso } from '../shared/clock.js';
 import { applyActivity, displayStreak, STARTING_FREEZES } from '../shared/streak.js';
@@ -250,6 +251,7 @@ export async function createApp({
   maxBotToken = process.env.MAX_BOT_TOKEN || '',
   maxWebhook = {},
   databaseUrl,
+  autopost: autopostOptions = {},
 } = {}) {
   const resolvedPath = dataPath || DATA_PATH;
   const resolvedUrl = databaseUrl !== undefined
@@ -264,6 +266,17 @@ export async function createApp({
     ...maxWebhook.paceMs !== undefined ? { paceMs: maxWebhook.paceMs } : {},
     ...maxWebhook.logger ? { logger: maxWebhook.logger } : {},
   });
+  let autopost = null;
+  try {
+    autopost = createAutopost({
+      dataPath: resolvedPath,
+      telegramToken: botToken,
+      maxToken: maxBotToken,
+      ...autopostOptions,
+    });
+  } catch (error) {
+    console.error('[autopost] init failed: ' + (error?.message || error));
+  }
 
   async function createSession(userId) {
     const value = token();
@@ -974,7 +987,15 @@ export async function createApp({
       const source = hsk ? wordsForLevel(dictionary, hsk) : dictionary;
       if (!query) return send(res, 200, { words: source, count: source.length, hsk: hsk || null });
       const marked = /[1-5]/.test(query) ? numberedToMarked(query) : query;
-      return send(res, 200, { words: suggestWords(source, marked, limit), query: marked, hsk: hsk || null });
+      const groups = suggestWordGroups(source, query, limit);
+      const words = groups.primary.length ? groups.primary : groups.secondary;
+      return send(res, 200, {
+        words,
+        primary: groups.primary,
+        secondary: groups.secondary,
+        query: marked,
+        hsk: hsk || null,
+      });
     }
 
     if (method === 'GET' && pathname === '/api/lessons') {
@@ -993,7 +1014,8 @@ export async function createApp({
             number: lesson.number,
             hskLevel: lesson.hskLevel || 1,
             title: lesson.title,
-            shortTitle: lesson.shortTitle || lesson.title,
+            shortTitle: lesson.title,
+            outcome: lesson.outcome || '',
             kicker: lesson.kicker,
             minutes: lesson.minutes,
             summary: lesson.summary,
@@ -2332,6 +2354,10 @@ export async function createApp({
     try {
       const url = new URL(req.url || '/', 'http://localhost');
       if (url.pathname === '/max/webhook') return await maxWebhookHandler.handle(req, res);
+      if (url.pathname === '/api/autopost' || url.pathname.startsWith('/api/autopost/')) {
+        if (!autopost) return send(res, 503, { error: 'Autopost is unavailable' });
+        return await autopost.handle(req, res, url);
+      }
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
 
       function serveStatic(file, cacheControl) {
@@ -2400,7 +2426,15 @@ export async function createApp({
     storage: db.kind,
     handle,
     maxWebhookIdle: () => maxWebhookHandler.idle(),
-    async close() { await db.close(); },
+    autopost,
+    async startAutopost() {
+      try { await autopost?.start(); }
+      catch (error) { console.error('[autopost] start failed: ' + (error?.message || error)); }
+    },
+    async close() {
+      try { autopost?.stop(); } catch { /* publisher must never block shutdown */ }
+      await db.close();
+    },
   };
 }
 
@@ -2412,4 +2446,5 @@ if (isMain) {
   server.listen(port, '0.0.0.0', () => {
     console.log(`Лаоша слушает http://127.0.0.1:${port} (${app.storage})`);
   });
+  app.startAutopost();
 }

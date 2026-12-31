@@ -36,9 +36,9 @@ export function randomScopeOf(source) {
 export function randomDictionaryWords(dictionary = [], source = 'random') {
   const scope = randomScopeOf(source);
   return (dictionary || []).filter((word) => {
-    const level = Number(word.hsk) || 1;
-    if (scope === 'random-hsk1') return level <= 1;
-    if (scope === 'random-hsk12') return level <= 2;
+    const level = Number(word.hsk);
+    if (scope === 'random-hsk1') return level === 1;
+    if (scope === 'random-hsk12') return level === 1 || level === 2;
     return true;
   });
 }
@@ -105,7 +105,10 @@ export function cardsForGameSource(cards = [], dictionary = [], {
   }
   if (source === 'course') {
     const maxLevel = Number(hskLevel) === 2 ? 2 : 1;
-    return dictionary.filter((word) => Number(word.hsk) <= maxLevel).map((word) => ({
+    return dictionary.filter((word) => {
+      const level = Number(word.hsk);
+      return level >= 1 && level <= maxLevel;
+    }).map((word) => ({
       hanzi: word.hanzi,
       pinyin: word.pinyin,
       translation: word.ru || word.translation,
